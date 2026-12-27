@@ -661,6 +661,9 @@ async fn one_occurrence_of_a_recurring_invitation_is_answered_from_the_calendar(
     assert!(copy.contains("RECURRENCE-ID:"), "{copy}");
     assert!(copy.contains("PARTSTAT=DECLINED"), "{copy}");
     assert!(copy.contains("PARTSTAT=NEEDS-ACTION"), "{copy}");
+    // It stays at its time.
+    let (_, answered) = setup.occurrence(1).await;
+    assert_eq!(answered.start, second.start);
 
     // The reply names the occurrence.
     setup.engine.sync(&work()).await.expect("send");

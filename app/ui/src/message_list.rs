@@ -30,6 +30,7 @@ use crate::icon::Icon;
 use crate::keys;
 use crate::selection::Selection;
 use crate::state::{ListData, ListSource, SearchSpec, Ui};
+use crate::today::Today;
 use hermod_protocol::{
     MailboxSummary, MessageFilter, MessageSort, MessageSummary, OBSCURED_SUBJECT, SearchPage,
     SearchRequest, SearchScope, SearchSort, ServerSearchRequest, ServerSearchResult, SortKey,
@@ -448,6 +449,55 @@ struct ListQuery {
     outgoing: bool,
 }
 
+/// What a load of the list's order gave; kept only if the load is still wanted.
+enum Listed {
+    /// The ids of a mailbox's messages.
+    Mailbox(Vec<i64>),
+    /// The first page of a search's hits.
+    Hits(SearchPage),
+    /// The hits of a search on the servers.
+    ServerHits(ServerSearchResult),
+}
+
+/// Asks for the order of `source`: a mailbox's as `query` says, with the messages in `keep`;
+/// of a search as many hits as were `shown`.
+async fn fetch_order(
+    source: Option<ListSource>,
+    query: ListQuery,
+    keep: &[i64],
+    shown: usize,
+) -> Result<Listed, String> {
+    match source {
+        None => Ok(Listed::Mailbox(Vec::new())),
+        Some(ListSource::Mailbox(mailbox)) => {
+            let sort = requested_sort(query.sort, query.outgoing);
+            api::list_message_ids(mailbox.id, sort, query.filter, keep)
+                .await
+                .map(Listed::Mailbox)
+        }
+        Some(ListSource::Search(search)) if search.server => {
+            let request = ServerSearchRequest {
+                query: search.query.clone(),
+                scope: search.scope.clone(),
+            };
+            api::search_on_server(&request)
+                .await
+                .map(Listed::ServerHits)
+        }
+        Some(ListSource::Search(search)) => {
+            // Best matches come as one page: as many as the engine gives.
+            let limit = if search.sort == SearchSort::Relevance {
+                SEARCH_RELOAD_LIMIT
+            } else {
+                shown.clamp(PAGE_ROWS, SEARCH_RELOAD_LIMIT)
+            };
+            api::search(&request(&search, None, limit))
+                .await
+                .map(Listed::Hits)
+        }
+    }
+}
+
 impl Loading {
     /// Whether a load started at `generation` is still wanted: nothing newer started and the
     /// list is still on screen (a load may finish after the list is gone, its state with it).
@@ -467,38 +517,21 @@ impl Loading {
         // A reload (after a change) lists again as many hits as were shown.
         let shown = ui.list().with_untracked(|list| list.order.len());
         let keep = self.kept_ids(ui, &query.filter);
-        let sort = requested_sort(query.sort, query.outgoing);
         leptos::task::spawn_local(async move {
-            let ids = match source {
-                None => Ok(Vec::new()),
-                Some(ListSource::Mailbox(mailbox)) => {
-                    api::list_message_ids(mailbox.id, sort, query.filter, &keep).await
-                }
-                Some(ListSource::Search(search)) if search.server => {
-                    let request = ServerSearchRequest {
-                        query: search.query.clone(),
-                        scope: search.scope.clone(),
-                    };
-                    api::search_on_server(&request)
-                        .await
-                        .map(|result| self.take_server_hits(ui, result))
-                }
-                Some(ListSource::Search(search)) => {
-                    // Best matches come as one page: as many as the engine gives.
-                    let limit = if search.sort == SearchSort::Relevance {
-                        SEARCH_RELOAD_LIMIT
-                    } else {
-                        shown.clamp(PAGE_ROWS, SEARCH_RELOAD_LIMIT)
-                    };
-                    api::search(&request(&search, None, limit))
-                        .await
-                        .map(|page| self.take_hits(ui, page))
-                }
-            };
+            let listed = fetch_order(source, query, &keep, shown).await;
+            // Before anything of the answer is kept: a late one to an earlier search must not
+            // move the paging of the current one.
             if !self.current(generation) {
                 return;
             }
+            let ids = listed.map(|listed| match listed {
+                Listed::Mailbox(ids) => ids,
+                Listed::Hits(page) => self.take_hits(ui, page),
+                Listed::ServerHits(result) => self.take_server_hits(ui, result),
+            });
             let Some(ids) = settle(ui, searching, ids) else {
+                // A refused search lists nothing, so nothing follows either.
+                self.next.set_value(None);
                 return;
             };
             ui.selection()
@@ -702,6 +735,9 @@ fn follow_source(
         ui.list().update(|list| list.order.clear());
         ui.list().update(|list| list.rows.clear());
         loading.loaded.set(false);
+        // Only here, not at every load: while a search is loaded again (a sync) its hits stay
+        // listed, and more still follow them.
+        loading.next.set_value(None);
         if let Some(element) = container.get_untracked() {
             element.set_scroll_top(0);
         }
@@ -929,15 +965,22 @@ fn click_row(ui: Ui, id: i64, event: &web_sys::MouseEvent) {
 }
 
 /// The hint shown instead of rows (icon, title, text, and whether a filter hid every message):
-/// no mailbox, an empty mailbox, nothing that passes the filter (its marks, the quick filter's
+/// no mailbox (or, without `has_folders`, none to pick yet), an empty mailbox, nothing that passes the filter (its marks, the quick filter's
 /// text or both), no search results.
 fn empty_hint(
     source: Option<&ListSource>,
     empty: bool,
     filter: &MessageFilter,
+    has_folders: bool,
 ) -> Option<(icondata::Icon, String, String, bool)> {
     let text = filter.text.trim();
     Some(match source {
+        None if !has_folders => (
+            icondata::LuFolder,
+            "No folders yet".to_owned(),
+            "They appear in the sidebar once Hermod has connected to the server.".to_owned(),
+            false,
+        ),
         None => (
             icondata::LuInbox,
             "No mailbox open".to_owned(),
@@ -996,8 +1039,11 @@ fn ListEmptyState(source: Memo<Option<ListSource>>, loaded: RwSignal<bool>) -> i
     move || {
         let empty = loaded.get() && ui.list().with(|list| list.order.is_empty());
         let filter = ui.list_filter().get();
+        let has_folders = ui
+            .mailboxes
+            .with(|all| all.values().any(|folders| !folders.is_empty()));
         let (icon, title, text, filtered) =
-            source.with(|source| empty_hint(source.as_ref(), empty, &filter))?;
+            source.with(|source| empty_hint(source.as_ref(), empty, &filter, has_folders))?;
         Some(view! {
             <div class="empty-state list-empty">
                 <div class="empty-icon"><Icon icon /></div>
@@ -1026,8 +1072,10 @@ fn Row(
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let menus = use_context::<crate::row_menu::RowMenus>();
-    let now = format::now_seconds();
+    let today = expect_context::<Today>();
     let row = Memo::new(move |_| {
+        // Followed: after midnight the times of yesterday's mail become dates.
+        let now = today.now();
         let outgoing = outgoing.get();
         let named = folders.get();
         ui.list().with(|ListData { rows, .. }| {
@@ -1506,6 +1554,10 @@ impl QuickFilterField {
     /// Escape clears the field (in an empty one, leaves it), Enter filters at once, ↓ moves
     /// on to the first row.
     fn key_down(self, event: &web_sys::KeyboardEvent) {
+        // An input method's own keys, such as the Escape that drops a composition.
+        if keys::is_composing(event) {
+            return;
+        }
         match event.key().as_str() {
             "Escape" => {
                 event.prevent_default();
@@ -1517,13 +1569,11 @@ impl QuickFilterField {
                     self.clear();
                 }
             }
-            "Enter" if !keys::is_composing(event) => {
+            "Enter" => {
                 event.prevent_default();
                 self.apply(&self.typed.get_untracked());
             }
-            "ArrowDown"
-                if !keys::is_composing(event) && crate::search::focus_first_hit(self.ui) =>
-            {
+            "ArrowDown" if crate::search::focus_first_hit(self.ui) => {
                 event.prevent_default();
             }
             _ => {}
@@ -2031,10 +2081,22 @@ mod tests {
     }
 
     #[test]
+    fn an_account_without_folders_is_not_told_to_pick_one() {
+        let title = |has_folders| {
+            empty_hint(None, false, &MessageFilter::default(), has_folders)
+                .unwrap()
+                .1
+        };
+        assert_eq!(title(true), "No mailbox open");
+        assert_eq!(title(false), "No folders yet");
+    }
+
+    #[test]
     fn an_empty_list_says_when_the_filter_hid_every_message() {
         let open = ListSource::Mailbox(crate::state::OpenMailbox::of(&mailbox(None)));
         let only_flagged = Mark::Flagged.toggled(MessageFilter::default());
-        let (_, title, text, filtered) = empty_hint(Some(&open), true, &only_flagged).unwrap();
+        let (_, title, text, filtered) =
+            empty_hint(Some(&open), true, &only_flagged, true).unwrap();
         assert_eq!(title, "No matching messages");
         assert_eq!(
             text,
@@ -2042,16 +2104,16 @@ mod tests {
         );
         assert!(filtered);
         let (_, title, _, filtered) =
-            empty_hint(Some(&open), true, &MessageFilter::default()).unwrap();
+            empty_hint(Some(&open), true, &MessageFilter::default(), true).unwrap();
         assert_eq!(title, "No messages");
         assert!(!filtered);
-        assert!(empty_hint(Some(&open), false, &only_flagged).is_none());
+        assert!(empty_hint(Some(&open), false, &only_flagged, true).is_none());
         // The quick filter's text, alone and with a mark.
         let text_only = MessageFilter {
             text: " mara ".to_owned(),
             ..MessageFilter::default()
         };
-        let (_, title, text, filtered) = empty_hint(Some(&open), true, &text_only).unwrap();
+        let (_, title, text, filtered) = empty_hint(Some(&open), true, &text_only, true).unwrap();
         assert_eq!(title, "No matching messages");
         assert_eq!(text, "No messages in this folder match “mara”.");
         assert!(filtered);
@@ -2059,7 +2121,7 @@ mod tests {
             flagged: true,
             ..text_only
         };
-        let (_, _, text, _) = empty_hint(Some(&open), true, &flagged_text).unwrap();
+        let (_, _, text, _) = empty_hint(Some(&open), true, &flagged_text, true).unwrap();
         assert_eq!(
             text,
             "No messages in this folder match “mara” and the filter (flagged)."

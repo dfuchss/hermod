@@ -124,19 +124,51 @@ fn ExistingEvent(event: i64, occurrence: OccurrenceRef) -> impl IntoView {
     }
 }
 
-/// "This event" or "All events": for a repeating event only.
+/// "This event" or "All events": for a repeating event only. A click on either runs
+/// `on_choose`, which decides whether `scope` changes.
 #[component]
-fn ScopeChoice(scope: RwSignal<Scope>) -> impl IntoView {
+fn ScopeChoice(scope: RwSignal<Scope>, on_choose: Callback<Scope>) -> impl IntoView {
     let button = move |value: Scope, label: &'static str| {
         view! {
             <button type="button" aria-pressed=move || (scope.get() == value).to_string()
-                on:click=move |_| scope.set(value)>{label}</button>
+                on:click=move |_| on_choose.run(value)>{label}</button>
         }
     };
     view! {
         <div class="segmented scope-choice" role="group" aria-label="Change">
             {button(Scope::Occurrence, "This event")}
             {button(Scope::Series, "All events")}
+        </div>
+    }
+}
+
+/// Whether the form has changes that would be lost, given its fields as opened and `now` (None:
+/// they do not make an event, so something was typed).
+fn has_changes(opened: Option<&EventDraft>, now: Option<&EventDraft>) -> bool {
+    now.is_none() || opened != now
+}
+
+/// Asks before switching between the occurrence and the series, which shows the other one as
+/// it is stored, drops the changes made in the form.
+#[component]
+fn SwitchConfirm(on_discard: Callback<()>, on_keep: Callback<()>) -> impl IntoView {
+    let keep = NodeRef::<leptos::html::Button>::new();
+    Effect::new(move || {
+        if let Some(button) = keep.get() {
+            let _ = button.focus();
+        }
+    });
+    view! {
+        <div class="banner warning scope-confirm" role="group" aria-label="Discard changes?">
+            <Icon icon=icondata::LuTriangleAlert />
+            <div class="banner-text">
+                <strong>"Switching discards your changes"</strong>
+                <p>"To keep them, save the event first."</p>
+                <div class="banner-actions">
+                    <button type="button" node_ref=keep on:click=move |_| on_keep.run(())>"Keep editing"</button>
+                    <button type="button" class="danger-button" on:click=move |_| on_discard.run(())>"Discard changes"</button>
+                </div>
+            </div>
         </div>
     }
 }
@@ -165,6 +197,26 @@ fn EventForm(
     let saving = RwSignal::new(false);
     // The mail saving would send, waiting for the user's go.
     let confirm = RwSignal::new(None::<(InvitationPlan, EventDraft)>);
+    // The scope to switch to once the user gives up the changes made in the form.
+    let switching = RwSignal::new(None::<Scope>);
+    let choose_scope = {
+        let opened = pristine.clone();
+        Callback::new(move |chosen: Scope| {
+            let Some((scope, _)) = scope else { return };
+            if saving.get_untracked() {
+                return;
+            }
+            if scope.get_untracked() == chosen {
+                switching.set(None);
+            } else if has_changes(opened.as_ref(), form.draft().ok().as_ref()) {
+                // One question at a time.
+                confirm.set(None);
+                switching.set(Some(chosen));
+            } else {
+                scope.set(chosen);
+            }
+        })
+    };
     let event = details.as_ref().map(|details| details.event);
     let series = scope.is_none_or(|(scope, _)| scope.get_untracked() == Scope::Series);
     // `told`: the attendees are told of the change, by the server (true) or Hermod's mail.
@@ -203,6 +255,7 @@ fn EventForm(
         };
         saving.set(true);
         error.set(None);
+        switching.set(None);
         let occurrence = scoped_occurrence(scope);
         leptos::task::spawn_local(async move {
             match dav_api::invitation_plan(event, occurrence, Some(&draft)).await {
@@ -236,8 +289,19 @@ fn EventForm(
                     <h3>{title}</h3>
                     {pending.then(|| view! { <p>"A change waits to be saved on the server."</p> })}
                 </div>
-                {scope.map(|(scope, _)| view! { <ScopeChoice scope /> })}
+                {scope.map(|(scope, _)| view! { <ScopeChoice scope on_choose=choose_scope /> })}
             </div>
+            {move || switching.get().zip(scope).map(|(chosen, (scope, _))| view! {
+                <SwitchConfirm
+                    on_discard=Callback::new(move |()| {
+                        switching.set(None);
+                        scope.set(chosen);
+                    })
+                    on_keep=Callback::new(move |()| {
+                        switching.set(None);
+                        crate::keys::focus(".scope-choice [aria-pressed=true]");
+                    }) />
+            })}
             <input class="event-title-input" placeholder="Title" aria-label="Title" autofocus bind:value=form.summary />
             <TimeFields form />
             <CalendarChoice calendar=form.calendar locked=event.is_some() />
@@ -558,7 +622,9 @@ fn LockedEvent(
                     <h3>{details.draft.summary.clone()}</h3>
                     <p>{when}</p>
                 </div>
-                {scope.map(|(scope, _)| view! { <ScopeChoice scope /> })}
+                {scope.map(|(scope, _)| view! {
+                    <ScopeChoice scope on_choose=Callback::new(move |chosen| scope.set(chosen)) />
+                })}
             </div>
             {(!details.draft.location.is_empty()).then(|| view! {
                 <p class="event-line"><Icon icon=icondata::LuMapPin />{details.draft.location.clone()}</p>
@@ -616,5 +682,34 @@ fn AnswerButtons(
             </div>
             <p class="hint event-answered-by">{if decline_only { crate::invitation::READ_ONLY } else { crate::invitation::answer_note(by_server, true) }}</p>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_changed_form_asks_before_the_scope_switches() {
+        let opened = EventDraft {
+            calendar: 1,
+            summary: "Stand-up".to_owned(),
+            location: String::new(),
+            description: String::new(),
+            all_day: false,
+            start: "2027-03-10T09:30".to_owned(),
+            end: "2027-03-10T09:45".to_owned(),
+            time_zone: None,
+            repeat: None,
+            custom_repeat: false,
+            reminder_minutes: None,
+            attendees: Vec::new(),
+        };
+        let mut typed = opened.clone();
+        assert!(!has_changes(Some(&opened), Some(&typed)));
+        typed.location = "Room 4".to_owned();
+        assert!(has_changes(Some(&opened), Some(&typed)));
+        // Fields that do not make an event (the end before the start, say) were typed too.
+        assert!(has_changes(Some(&opened), None));
     }
 }

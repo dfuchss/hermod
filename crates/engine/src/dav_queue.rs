@@ -542,11 +542,29 @@ pub(crate) enum Pushed {
     Saved(RemoteItem),
     Deleted,
     Problem(Problem),
+    /// The server failed on this change (e.g. 500), and why: it waits for the next replay.
+    Failed(String),
 }
 
-/// Sends a save; a failure the user must settle comes back as a [`Pushed::Problem`], one that
-/// ends the replay (offline, a refused password) as an error.
+/// Sends a save; a failure the user must settle comes back as a [`Pushed::Problem`], one of
+/// this change only as [`Pushed::Failed`], and one that ends the replay (offline, a refused
+/// password) as an error.
 pub(crate) async fn push_save<B: CollectionBackend>(
+    backend: &mut B,
+    sending: &Sending,
+) -> Result<Pushed, Error> {
+    of_this_change(send_save(backend, sending).await)
+}
+
+/// A failure of the server on the requests of one change says nothing about the others.
+fn of_this_change(result: Result<Pushed, Error>) -> Result<Pushed, Error> {
+    match result {
+        Err(Error::Backend(BackendError::Failed(reason))) => Ok(Pushed::Failed(reason)),
+        other => other,
+    }
+}
+
+async fn send_save<B: CollectionBackend>(
     backend: &mut B,
     sending: &Sending,
 ) -> Result<Pushed, Error> {
@@ -791,8 +809,16 @@ fn same_entries(left: &[VCardEntry], right: &[VCardEntry]) -> bool {
         })
 }
 
-/// Sends a deletion; gone already counts as done.
+/// Sends a deletion (failures as for [`push_save`]); gone already counts as done.
 pub(crate) async fn push_delete<B: CollectionBackend>(
+    backend: &mut B,
+    collection: &str,
+    deleted: &Deleted,
+) -> Result<Pushed, Error> {
+    of_this_change(send_delete(backend, collection, deleted).await)
+}
+
+async fn send_delete<B: CollectionBackend>(
     backend: &mut B,
     collection: &str,
     deleted: &Deleted,
@@ -842,8 +868,8 @@ async fn their_copy<B: CollectionBackend>(
         }))
 }
 
-/// A refusal of this one change parks it; anything else (offline, a refused login) ends the
-/// replay, and the change is tried again later.
+/// A refusal of this one change parks it; anything else (offline, a refused login, a failure
+/// of the server) is an error, and the change is tried again later.
 fn settle(error: BackendError) -> Result<Pushed, Error> {
     match error {
         BackendError::Server(_)

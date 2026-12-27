@@ -5,6 +5,7 @@ pub mod collections;
 pub mod contacts;
 pub mod loopback;
 mod mail;
+pub mod tcp;
 #[cfg(feature = "test-roots")]
 pub mod test_roots;
 

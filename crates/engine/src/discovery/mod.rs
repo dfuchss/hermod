@@ -323,12 +323,13 @@ impl Search<'_> {
             return Ok(None);
         };
         let smtp = first_offered(&[submissions, submission], &self.address);
+        let sign_in = sign_in_at(&incoming.host);
         let mut settings = FoundSettings {
             source: SettingsSource::Dns,
             provider: None,
             incoming: Some(incoming),
             smtp,
-            sign_in: SignIn::Password,
+            sign_in,
             foreign_hosts: Vec::new(),
             dav: None,
         };
@@ -406,6 +407,19 @@ impl Search<'_> {
         let mut domains = vec![self.address.domain.clone()];
         domains.extend_from_slice(trusted);
         trust::foreign_hosts(hosts.iter().map(String::as_str), &domains)
+    }
+}
+
+/// The sign-in an incoming server found without a provider's description takes: Google's
+/// servers want an app password.
+fn sign_in_at(host: &str) -> SignIn {
+    if ["gmail.com", "googlemail.com"]
+        .iter()
+        .any(|google| trust::within(host, google))
+    {
+        SignIn::AppPassword
+    } else {
+        SignIn::Password
     }
 }
 

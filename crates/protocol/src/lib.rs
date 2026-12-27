@@ -58,10 +58,10 @@ pub use download::{
 pub use mail::{
     AccountSummary, AddedAccount, AttachmentSummary, ComposeDraft, ComposeOpen, ComposeRequest,
     ConnectionState, DisplayMessage, DraftAttachment, DraftOrigin, DraftSaved, DraftSigned,
-    DraftSummary, EncryptionChoice, EngineEvent, FailedMail, HeaderMailbox, MailboxSummary,
-    MessageFilter, MessageSort, MessageSummary, MessageWindowNotice, MessageWindowStart,
-    MoveDirection, NewAccount, NewMailItem, OBSCURED_SUBJECT, PopOptions, ReplyKind, SortKey,
-    SyncCounts, WindowAction, WindowContact,
+    DraftSummary, EncryptionChoice, EngineEvent, FailedMail, HeaderMailbox, LoginFailure,
+    LoginServer, MailboxSummary, MessageFilter, MessageSort, MessageSummary, MessageWindowNotice,
+    MessageWindowStart, MoveDirection, NewAccount, NewMailItem, OBSCURED_SUBJECT, PopOptions,
+    ReplyKind, SortKey, SyncCounts, WindowAction, WindowContact,
 };
 pub use own_keys::{
     EXPIRY_WARNING_DAYS, ImportedCertificate, KeyExpiryWarning, NewOwnKey, OwnKey, OwnKeyChoice,

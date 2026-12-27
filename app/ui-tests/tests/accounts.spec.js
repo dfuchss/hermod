@@ -99,3 +99,40 @@ test('add an account without a key, create one and choose how its mail starts', 
   expect(used[0].error).toBeUndefined();
   expect(used[0].args.choice).toMatchObject({ sign_by_default: true, encrypt_by_default: false });
 });
+
+test('a failed login adds nothing until it works or the check is skipped', async ({ app }) => {
+  const page = app.main;
+  await page.getByRole('button', { name: /Add (an )?account/ }).first().click();
+  const form = dialog(page);
+  await fillAccountForm(form, {
+    name: 'Atelier', host: 'imap.atelier.example', email: 'robin@atelier.example',
+    smtp: 'smtp.offline.example',
+  });
+  const add = form.getByRole('button', { name: 'Add account' });
+  const skip = form.getByRole('button', { name: 'Add without checking' });
+  const failure = form.locator('.form-error');
+  const password = form.getByLabel('Password', { exact: true });
+  await expect(skip).toBeHidden();
+
+  // The demo's incoming server refuses the password "wrong".
+  await password.fill('wrong');
+  await add.click();
+  await expect(failure).toContainText('The incoming mail server refused the user name or password');
+  await expect(skip).toBeVisible();
+  await shoot(page, 'accounts-login-refused');
+
+  // After an edit, only the checked way is left; now the sending server does not answer.
+  await password.fill('demo password');
+  await expect(skip).toBeHidden();
+  await add.click();
+  await expect(failure).toContainText("The sending server (SMTP) can't be reached");
+  await expect(sidebar(page).getByRole('button', { name: /robin@atelier\.example$/ })).toHaveCount(0);
+
+  await skip.click();
+  await expect(form.getByRole('heading', { name: 'Your OpenPGP key' })).toBeVisible();
+  await form.getByRole('button', { name: 'Skip' }).click();
+  await expect(sidebar(page).getByRole('button', { name: /robin@atelier\.example$/ })).toBeVisible();
+  // Two checks, and one adding once the check was skipped.
+  expect(app.bridge.callsOf('check_account_login')).toHaveLength(2);
+  expect(app.bridge.callsOf('add_account')).toHaveLength(1);
+});

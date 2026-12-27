@@ -131,6 +131,17 @@ impl Setup {
             .expect("pending operations")
     }
 
+    /// Waits until the replay a change triggered is done, without a sync.
+    async fn replayed(&self) {
+        for _ in 0..200 {
+            if self.pending().await == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the changes were not replayed");
+    }
+
     async fn sync(&self) {
         self.engine.sync(&account_id()).await.expect("sync");
     }
@@ -260,6 +271,42 @@ async fn a_held_move_can_be_undone_until_it_is_due() {
     setup.engine.shutdown().await;
 }
 
+/// Two moves of one message wait: undoing either lists it where the other one puts it.
+#[tokio::test]
+async fn undoing_one_of_two_held_moves_lists_the_message_where_the_other_puts_it() {
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["a"], Duration::from_hours(1)).await;
+    setup.server.add_mailbox("Other");
+    setup.sync().await;
+    let messages = setup.inbox().await;
+    let mut folders = Vec::new();
+    for name in ["Archive", "Other"] {
+        let folder = setup.engine.mailbox_named(&account_id(), name).await;
+        folders.push(folder.unwrap());
+    }
+    for undo_newest_first in [true, false] {
+        let older = setup.engine.move_messages(&messages, folders[0]).await;
+        let newer = setup.engine.move_messages(&messages, folders[1]).await;
+        let (older, newer) = (older.unwrap(), newer.unwrap());
+        assert_eq!(setup.listed("Other").await, ["a"]);
+        let (first, second, listed_in, not_in) = if undo_newest_first {
+            (newer, older, "Archive", "Other")
+        } else {
+            (older, newer, "Other", "Archive")
+        };
+
+        setup.engine.undo(first).await.unwrap();
+        assert_eq!(setup.listed(listed_in).await, ["a"]);
+        assert_eq!(setup.listed(not_in).await, Vec::<String>::new());
+        assert_eq!(setup.listed("INBOX").await, Vec::<String>::new());
+
+        setup.engine.undo(second).await.unwrap();
+        assert_eq!(setup.listed("INBOX").await, ["a"]);
+        assert_eq!(setup.listed(listed_in).await, Vec::<String>::new());
+        assert_eq!(setup.pending().await, 0);
+    }
+    setup.engine.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_held_move_is_replayed_when_its_hold_ends() {
     let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["a"], Duration::from_millis(200)).await;
@@ -339,6 +386,47 @@ async fn a_queued_move_follows_its_destination_through_a_rename() {
     setup.sync().await;
     assert_eq!(setup.server_subjects("Old mail"), ["a"]);
     assert_eq!(setup.server.uids("INBOX"), []);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+/// The server puts off the oldest mail (450 for its recipient): the mail behind it goes out in
+/// order, and the oldest stays queued until the server takes it.
+#[tokio::test]
+async fn mail_the_server_puts_off_does_not_hold_up_the_mail_behind_it() {
+    let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::ZERO).await;
+    setup.server.set_offline(true);
+    setup.server.defer_mail_to(Some("bob@nowhere.example"));
+    let mut stuck = draft("stuck");
+    stuck.to[0].email = "bob@nowhere.example".to_owned();
+    for draft in [stuck, draft("second"), draft("third")] {
+        setup
+            .engine
+            .send(&account_id(), draft, SendOptions::default())
+            .await
+            .unwrap();
+    }
+    let sent = || -> Vec<String> {
+        let subject = |raw: &str| {
+            raw.lines()
+                .find_map(|line| line.strip_prefix("Subject: ").map(str::to_owned))
+                .unwrap_or_default()
+        };
+        let sent = setup.server.sent_mail();
+        sent.iter().map(|mail| subject(&mail.raw)).collect()
+    };
+
+    setup.server.set_offline(false);
+    setup.sync().await;
+    setup.sync().await;
+    assert_eq!(sent(), ["second", "third"]);
+    assert_eq!(setup.pending().await, 1, "still queued");
+    assert_eq!(setup.engine.failed_mail().await.unwrap().len(), 0);
+
+    setup.server.defer_mail_to(None);
+    setup.sync().await;
+    setup.sync().await;
+    assert_eq!(sent(), ["second", "third", "stuck"]);
     assert_eq!(setup.pending().await, 0);
     setup.engine.shutdown().await;
 }
@@ -575,6 +663,61 @@ async fn a_draft_and_a_sent_copy_before_the_first_sync_reach_the_server() {
     );
     assert_eq!(engine.pending_operations(&account_id()).await.unwrap(), 0);
     engine.shutdown().await;
+}
+
+/// The Drafts folder was never synced, so its UIDVALIDITY is not stored: the older copy of a
+/// draft is deleted on the server all the same.
+#[tokio::test]
+async fn a_draft_saved_again_before_the_first_sync_replaces_its_copy() {
+    let directory = TempDir::new().expect("temp dir");
+    let server = FakeServer::new(PLAIN_UIDPLUS);
+    server.add_special_mailbox("Drafts", SpecialUse::Drafts);
+    let engine = open(directory.path(), &server, EngineSettings::default());
+    let setup = Setup {
+        directory,
+        server,
+        engine,
+    };
+    let mut id = None;
+    for version in ["v1", "v2"] {
+        let saved = setup
+            .engine
+            .save_draft(&account_id(), id, draft(version), SendOptions::default())
+            .await
+            .unwrap();
+        id = Some(saved);
+        setup.replayed().await;
+    }
+    assert_eq!(setup.server_subjects("Drafts"), ["v2"]);
+    setup.engine.shutdown().await;
+}
+
+/// Drafts is renumbered between two saves: the older copy's UID names another message then,
+/// which stays.
+#[tokio::test]
+async fn a_draft_saved_again_after_a_renumbering_deletes_no_other_message() {
+    let setup = Setup::new(PLAIN_UIDPLUS, &[], Duration::ZERO).await;
+    let gone = setup.server.deliver("Drafts", &mail("gone"));
+    let id = setup
+        .engine
+        .save_draft(&account_id(), None, draft("v1"), SendOptions::default())
+        .await
+        .unwrap();
+    setup.replayed().await;
+    assert_eq!(setup.server.uids("Drafts"), [Uid(1), Uid(2)]);
+    // v1 becomes UID 1, and its old UID 2 is another client's message now.
+    setup.server.deliver("Drafts", &mail("theirs"));
+    setup.server.expunge("Drafts", gone);
+    setup.server.renumber("Drafts", 4242);
+
+    setup
+        .engine
+        .save_draft(&account_id(), Some(id), draft("v2"), SendOptions::default())
+        .await
+        .unwrap();
+    setup.replayed().await;
+    assert_eq!(setup.server_subjects("Drafts"), ["theirs", "v1", "v2"]);
+    setup.engine.shutdown().await;
 }
 
 #[tokio::test]

@@ -87,6 +87,7 @@ pub fn run() {
             desktop_entry::uninstall_desktop_entry,
             commands::list_accounts,
             commands::add_account,
+            commands::check_account_login,
             commands::update_account,
             commands::general_settings,
             commands::set_general_settings,

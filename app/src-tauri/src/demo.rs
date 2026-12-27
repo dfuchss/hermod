@@ -31,6 +31,9 @@
 //! The demo DAV account syncs a fake CardDAV and CalDAV server on 127.0.0.1 (see `demo_dav`);
 //! its people complete addresses in the compose window.
 //!
+//! Adding an account succeeds with any server and password, but for a server name ending in
+//! `offline.example` (nobody answers) and the password `wrong` (the incoming server refuses it).
+//!
 //! Mail over 4 MB is too large to download by itself here ([`DOWNLOAD_LIMITS`]): the scans in
 //! Work's Projects folder and the regatta photos in the POP3 Inbox are downloaded by hand.
 
@@ -43,6 +46,7 @@ use hermod_engine::{
     SmtpServer, secrets,
 };
 use hermod_imap::SpecialUse;
+use hermod_protocol::{LoginFailure, LoginServer};
 use mail_builder::MessageBuilder;
 use mail_builder::headers::content_type::ContentType;
 use mail_builder::mime::MimePart;
@@ -132,6 +136,30 @@ impl Connector for DemoConnector {
 
     async fn connect_pop(&self, account: &AccountConfig) -> Result<FakePopSession, Error> {
         self.server(account).pop().connect(account).await
+    }
+
+    async fn check_login(
+        &self,
+        account: &AccountConfig,
+        server: LoginServer,
+        password: &str,
+    ) -> Result<(), LoginFailure> {
+        let host = match server {
+            LoginServer::Incoming => account.host(),
+            LoginServer::Sending => account.smtp.as_ref().map_or("", |smtp| smtp.host.as_str()),
+        };
+        let (refused, reason) = if host.ends_with("offline.example") {
+            (false, "network error: connection refused")
+        } else if server == LoginServer::Incoming && password == "wrong" {
+            (true, "login failed: wrong password")
+        } else {
+            return Ok(());
+        };
+        Err(LoginFailure {
+            server,
+            refused,
+            reason: reason.to_owned(),
+        })
     }
 
     async fn send_mail(&self, _account: &AccountConfig, _mail: &OutgoingMail) -> Result<(), Error> {

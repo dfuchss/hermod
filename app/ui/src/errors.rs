@@ -29,15 +29,31 @@ pub(crate) struct Readable {
     pub text: String,
 }
 
-const OFFLINE_HINTS: [&str; 8] = [
+/// A server name that could not be looked up: offline, or a mistyped address. Windows'
+/// messages are translated, so its error numbers count too.
+const LOOKUP_HINTS: [&str; 8] = [
+    "failed to lookup address",
+    "dns error",
+    "nodename nor servname provided",
+    "name or service not known",
+    "temporary failure in name resolution",
+    "no address associated with hostname",
+    "no such host is known",
+    "os error 11001",
+];
+
+const OFFLINE_HINTS: [&str; 11] = [
     "connection refused",
     "timed out",
     "timeout",
     "network is unreachable",
-    "failed to lookup address",
-    "dns error",
     "connection reset",
     "broken pipe",
+    "no route to host",
+    "actively refused",
+    "os error 10061",
+    "did not properly respond",
+    "os error 10060",
 ];
 
 const PASSWORD_HINTS: [&str; 4] = [
@@ -86,13 +102,8 @@ pub(crate) fn readable(raw: &str) -> Readable {
             text: "Messages can only be moved within their own account.".to_owned(),
         };
     }
-    if OFFLINE_HINTS.iter().any(|hint| lower.contains(hint)) {
-        return Readable {
-            kind: ErrorKind::Offline,
-            text: "The server can't be reached right now. Your changes are kept and sent when \
-                   it is back."
-                .to_owned(),
-        };
+    if let Some(unreachable) = unreachable_server(&lower) {
+        return unreachable;
     }
     if PASSWORD_HINTS.iter().any(|hint| lower.contains(hint)) {
         return Readable {
@@ -116,6 +127,22 @@ pub(crate) fn readable(raw: &str) -> Readable {
         kind: ErrorKind::Other,
         text: sentence(raw),
     }
+}
+
+/// The text for a server that cannot be reached, if the lower-case message says so.
+fn unreachable_server(lower: &str) -> Option<Readable> {
+    let says = |hints: &[&str]| hints.iter().any(|hint| lower.contains(hint));
+    let text = if says(&LOOKUP_HINTS) {
+        "The server's name wasn't found. Check your internet connection and the server address."
+    } else if says(&OFFLINE_HINTS) {
+        "The server can't be reached right now. Your changes are kept and sent when it is back."
+    } else {
+        return None;
+    };
+    Some(Readable {
+        kind: ErrorKind::Offline,
+        text: text.to_owned(),
+    })
 }
 
 /// Shown for errors whose text is about Hermod's insides (the full text goes to the log).
@@ -210,6 +237,41 @@ mod tests {
             readable("TLS: invalid peer certificate: UnknownIssuer").kind,
             ErrorKind::Certificate
         );
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_looked_up_names_both_causes() {
+        for raw in [
+            "IMAP: io error: No such host is known. (os error 11001)",
+            "io error: Der angegebene Host ist unbekannt. (os error 11001)",
+            "failed to lookup address information: nodename nor servname provided, or not known",
+            "failed to lookup address information: Name or service not known",
+            "failed to lookup address information: Temporary failure in name resolution",
+        ] {
+            let shown = readable(raw);
+            assert_eq!(shown.kind, ErrorKind::Offline, "{raw}");
+            assert!(shown.text.contains("internet connection"), "{raw}");
+            assert!(shown.text.contains("server address"), "{raw}");
+        }
+    }
+
+    #[test]
+    fn an_unreachable_server_reads_the_same_on_every_system() {
+        for raw in [
+            "io error: No route to host (os error 65)",
+            "io error: No connection could be made because the target machine actively refused \
+             it. (os error 10061)",
+            "io error: A connection attempt failed because the connected party did not properly \
+             respond after a period of time, or established connection failed because connected \
+             host has failed to respond. (os error 10060)",
+        ] {
+            let shown = readable(raw);
+            assert_eq!(shown.kind, ErrorKind::Offline, "{raw}");
+            assert!(
+                shown.text.starts_with("The server can't be reached"),
+                "{raw}"
+            );
+        }
     }
 
     #[test]

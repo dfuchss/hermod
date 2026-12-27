@@ -463,6 +463,25 @@ async fn oauth_only_providers_are_reported_and_app_passwords_noticed() {
 }
 
 #[tokio::test]
+async fn google_servers_found_through_dns_want_an_app_password() {
+    for (host, expected) in [
+        ("imap.gmail.com", SignIn::AppPassword),
+        ("imap.googlemail.com", SignIn::AppPassword),
+        ("imap.notgmail.com", SignIn::Password),
+    ] {
+        let server = HttpsServer::start(|_, _| missing()).await;
+        let target = format!("{host}.");
+        let dns = server
+            .dns()
+            .srv("_imaps._tcp.example.com", [0, 0, 993], &target);
+        let settings = discover(dns, false).await.settings.unwrap();
+        assert_eq!(settings.sign_in, expected, "{host}");
+        // Still outside the address's domain, so still to be confirmed.
+        assert_eq!(settings.foreign_hosts, [host]);
+    }
+}
+
+#[tokio::test]
 async fn srv_records_come_second_with_tls_first() {
     let server = HttpsServer::start(|_, _| missing()).await;
     let dns = server

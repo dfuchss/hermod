@@ -55,6 +55,15 @@ pub(crate) fn on_button(event: &KeyboardEvent) -> bool {
         .is_some()
 }
 
+/// Runs `press` for Enter or Space, the keys that press a button, on an element that only has
+/// the role of one (Space must not scroll the page as well).
+pub(crate) fn press_button(event: &KeyboardEvent, press: impl FnOnce()) {
+    if matches!(event.key().as_str(), "Enter" | " ") {
+        event.prevent_default();
+        press();
+    }
+}
+
 /// Whether the key press comes from inside the reader, where the arrow keys scroll.
 pub(crate) fn in_reader(event: &KeyboardEvent) -> bool {
     target_element(event)
@@ -72,13 +81,30 @@ pub(crate) fn in_compose(event: &KeyboardEvent) -> bool {
 /// Clicks the first button marked with `data-shortcut="<key>"`, if it is enabled; true if one
 /// was clicked. The buttons keep the behaviour, the keyboard only reaches them.
 pub(crate) fn click_shortcut(key: &str) -> bool {
-    let selector = format!("button[data-shortcut=\"{key}\"]:not(:disabled)");
+    click_shortcut_for(key, None)
+}
+
+/// Like [`click_shortcut`], also for the buttons that act on one message (`data-message`), if
+/// it is `message`, the open one: while a message loads, the reader still shows the last one
+/// with its buttons.
+pub(crate) fn click_shortcut_for(key: &str, message: Option<i64>) -> bool {
+    let selector = shortcut_selector(key, message);
     web_sys::window()
         .and_then(|window| window.document())
         .and_then(|document| document.query_selector(&selector).ok().flatten())
         .and_then(|element| element.dyn_into::<HtmlElement>().ok())
         .map(|button| button.click())
         .is_some()
+}
+
+/// The enabled buttons of `key` that act on no particular message, or on `message`.
+fn shortcut_selector(key: &str, message: Option<i64>) -> String {
+    let button = format!("button[data-shortcut=\"{key}\"]:not(:disabled)");
+    let general = format!("{button}:not([data-message])");
+    match message {
+        Some(id) => format!("{general}, {button}[data-message=\"{id}\"]"),
+        None => general,
+    }
 }
 
 /// Focuses the first element matching `selector`; true if there was one.
@@ -123,6 +149,17 @@ pub(crate) fn label_for(shortcut: &str, mac: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// J then R must not answer the message before: its button names another message.
+    #[test]
+    fn a_shortcut_reaches_only_buttons_of_the_open_message() {
+        let general = r#"button[data-shortcut="r"]:not(:disabled):not([data-message])"#;
+        assert_eq!(shortcut_selector("r", None), general);
+        assert_eq!(
+            shortcut_selector("r", Some(7)),
+            format!(r#"{general}, button[data-shortcut="r"]:not(:disabled)[data-message="7"]"#)
+        );
+    }
 
     /// Linux and Windows show Ctrl and the key names, never the Mac's symbols.
     #[test]

@@ -11,7 +11,7 @@ use std::sync::Arc;
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     // Without a keyring (Linux without Secret Service) passwords are asked for instead.
-    let _ = secrets::use_platform_keyring();
+    let _ = secrets::use_platform_keyring(cli.config.as_deref());
     let connector = TlsConnector::new(Arc::new(KeyringOrPrompt::default()));
     let mut stdout = io::stdout();
     let mut console = Console {

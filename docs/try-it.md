@@ -28,7 +28,7 @@ Fictional accounts on local servers (Dovecot, Postfix, Nextcloud, Radicale); not
 1. `colima start --cpu 3 --memory 3 --disk 20 --vm-type vz` (the first start pulls about 3.2 GB of images).
 2. `scripts/dev-servers.sh start` (creates and seeds the servers once, about a minute).
 3. Quit any running Hermod; the app is single-instance.
-4. `scripts/dev-app.sh`. It uses `~/.hermod-dev/app` for the accounts file, data dir and GnuPG home, builds the debug app, starts `trunk serve` and opens Hermod. It also writes `dev-*` entries to the macOS keychain (service `org.fuchss.hermod`), so the keychain must be unlocked.
+4. `scripts/dev-app.sh`. It uses `~/.hermod-dev/app` for the accounts file, data dir and GnuPG home, builds the debug app, starts `trunk serve` and opens Hermod. It also writes the passwords to one macOS keychain entry (service `org.fuchss.hermod.secrets`), so the keychain must be unlocked.
 
 To run the release bundle against the same servers instead: `eval "$(scripts/dev-app.sh --env)"`, then start
 `target/dist/Hermod.app/Contents/MacOS/hermod` from that shell (run `scripts/dev-app.sh --setup` once first).
@@ -47,12 +47,13 @@ Accounts:
 Helpers: `scripts/dev-servers.sh send|event|contact|doveadm|status|reset` (see the script header).
 
 Stop everything: quit the app, `scripts/dev-servers.sh stop`, `colima stop`.
-Remove the app state and keychain entries with `scripts/dev-app.sh --clean`; fresh servers with
+Remove the app state and its keychain entry with `scripts/dev-app.sh --clean`; fresh servers with
 `scripts/dev-servers.sh reset`.
 
 ## With a real account
 
-Start Hermod and use "Add account" (IMAP/POP3 with SMTP; the password goes to the system keychain).
+Start Hermod and use "Add account" (IMAP/POP3 with SMTP; the password goes to the system keychain,
+once the logins to the servers worked).
 The accounts file and data dir are in the platform's config and data directories
 (`org.fuchss.hermod`); `HERMOD_CONFIG` and `HERMOD_DATA_DIR` override them. The store schema is
 frozen at v1: a data dir created before the freeze must be recreated (delete it and let Hermod

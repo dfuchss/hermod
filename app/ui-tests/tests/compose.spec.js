@@ -421,3 +421,142 @@ test('a forward of own mail keeps its copy of the signature, also opened again',
   await reopened.selectOption({ label: 'Short' });
   await expect(opened.body).toHaveValue(`${forwarded.slice(0, -1)}\n\n-- \nRobin\n`);
 });
+
+/**
+ * Holds back the answers to command `cmd` until `finish(error)`: with an error, the command
+ * fails with it and never reaches the app; without one, it runs.
+ */
+function hangCommand(bridge, cmd) {
+  const call = bridge.call.bind(bridge);
+  const waiting = Promise.withResolvers();
+  const asked = [];
+  bridge.call = async (window, name, args) => {
+    if (name !== cmd) return call(window, name, args);
+    asked.push(args);
+    const error = await waiting.promise;
+    return error ? { error } : call(window, name, args);
+  };
+  return {
+    asked,
+    finish(error) {
+      bridge.call = call;
+      waiting.resolve(error);
+    },
+  };
+}
+
+/** Opens a compose window with a message ready to send, the focus in the text. */
+async function readyToSend(app, subject) {
+  await waitForInbox(app.main);
+  await app.main.keyboard.press('c');
+  const compose = await app.compose();
+  const fields = composeFields(compose);
+  await fields.to.fill('quinn.zephyr@nowhere.invalid');
+  await fields.to.press('Enter');
+  await fields.subject.fill(subject);
+  await fields.body.fill('The figures follow.');
+  await expect(compose.getByRole('button', { name: /^Send/ })).toBeEnabled();
+  return { compose, fields };
+}
+
+test('a send that fails keeps the window and saves the draft, also when it was closed meanwhile', async ({ app }) => {
+  const { compose, fields } = await readyToSend(app, 'Figures that do not go');
+  // Saved once, so that what counts below are the edits made while the message is sent.
+  await expect(compose.getByText('Saved encrypted', { exact: true })).toBeVisible({ timeout: 15_000 });
+  const saves = () => app.bridge.callsOf('save_draft').length;
+  const before = saves();
+  const send = hangCommand(app.bridge, 'send_compose');
+  await fields.body.press('ControlOrMeta+Enter');
+  await expect.poll(() => send.asked.length).toBe(1);
+
+  // The form takes no input meanwhile; an edit that still arrives counts, but nothing saves.
+  const form = compose.locator('form.compose');
+  await expect(form).toHaveJSProperty('inert', true);
+  await compose.locator('#compose-text').evaluate((area) => {
+    area.value += ' Soon.';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await compose.keyboard.press('Escape');
+  await compose.waitForTimeout(3_500);
+  expect(saves()).toBe(before);
+  expect(app.bridge.callsOf('close_compose')).toHaveLength(0);
+
+  send.finish('the key is locked');
+  await expect(compose.getByRole('alert').filter({ hasText: 'the key is locked' })).toBeVisible();
+  await expect(form).toHaveJSProperty('inert', false);
+  await expect(fields.body).toBeFocused();
+  // The window stays open, and the backend hears so; the edit saves now.
+  await expect.poll(() => app.bridge.callsOf('close_compose').map((call) => call.args.close)).toEqual([false]);
+  await expect.poll(() => app.bridge.callsOf('save_draft').at(-1).args.draft.body_markdown)
+    .toBe('The figures follow. Soon.');
+  await compose.keyboard.press('Escape');
+  await app.bridge.waitForWindow(/^compose-/, { gone: true });
+});
+
+test('closing while the message is sent waits for it and saves no draft', async ({ app }) => {
+  const { compose, fields } = await readyToSend(app, 'Figures that go');
+  const send = hangCommand(app.bridge, 'send_compose');
+  await fields.body.press('ControlOrMeta+Enter');
+  await expect.poll(() => send.asked.length).toBe(1);
+  const saves = app.bridge.callsOf('save_draft').length;
+  await compose.keyboard.press('Escape');
+  await compose.waitForTimeout(500);
+  expect(app.bridge.callsOf('close_compose')).toHaveLength(0);
+
+  send.finish();
+  await app.bridge.waitForWindow(/^compose-/, { gone: true });
+  await expect(app.main.getByText('Message queued for sending')).toBeVisible();
+  expect(app.bridge.callsOf('save_draft')).toHaveLength(saves);
+});
+
+test('sending waits for the files being read; Escape of an input method closes nothing', async ({ app }) => {
+  const { compose, fields } = await readyToSend(app, 'Figures attached');
+  await compose.evaluate(() => {
+    const read = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = async function slowly() {
+      await new Promise((resolve) => { window.finishReading = resolve; });
+      return read.call(this);
+    };
+  });
+  await compose.locator('input.file-input').setInputFiles({
+    name: 'daylight.csv', mimeType: 'text/csv', buffer: Buffer.from('level,lux\n2,340\n'),
+  });
+  const send = compose.getByRole('button', { name: /^Send/ });
+  await expect(send).toBeDisabled();
+  await expect(compose.getByText('Reading the attached files…')).toBeVisible();
+  await fields.body.press('ControlOrMeta+Enter');
+
+  await fields.body.evaluate((area) => {
+    const event = new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true, cancelable: true });
+    if (event.keyCode !== 229) Object.defineProperty(event, 'keyCode', { get: () => 229 });
+    area.dispatchEvent(event);
+  });
+  await compose.waitForTimeout(500);
+  expect(app.bridge.callsOf('send_compose')).toHaveLength(0);
+
+  await compose.evaluate(() => window.finishReading());
+  await expect(compose.getByText('daylight.csv')).toBeVisible();
+  await expect(send).toBeEnabled();
+  expect(app.bridge.callsOf('close_compose')).toHaveLength(0);
+  await send.click();
+  await app.bridge.waitForWindow(/^compose-/, { gone: true });
+  expect(app.bridge.callsOf('send_compose')[0].args.draft.attachments).toHaveLength(1);
+});
+
+test('R while the next message loads does not answer the last one', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await openMessage(page, /revised floor plan/);
+  const loading = hangCommand(app.bridge, 'get_message');
+  await page.keyboard.press('j');
+  await expect.poll(() => loading.asked.length).toBe(1);
+  await page.keyboard.press('r');
+  await page.waitForTimeout(500);
+  expect(app.bridge.callsOf('reply_draft')).toHaveLength(0);
+
+  loading.finish();
+  const reader = page.getByRole('region', { name: 'Message', exact: true });
+  await expect(reader.getByRole('heading', { level: 2 })).not.toContainText('revised floor plan');
+  await page.keyboard.press('r');
+  await expect.poll(() => app.bridge.callsOf('reply_draft').map((call) => call.args.id)).toEqual([loading.asked[0].id]);
+});

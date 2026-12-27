@@ -1,7 +1,7 @@
 //! The intro: three short steps for the first start (add an account, make Hermod the mail app
 //! for `mailto:` links, the main keyboard shortcuts). It opens by itself while there is no
 //! account and it was never finished or skipped (`intro` in the General preferences);
-//! Help → Intro tour opens it again.
+//! the welcome page and Help → Intro tour open it again.
 
 use crate::dialog::Modal;
 use crate::icon::Icon;
@@ -10,7 +10,9 @@ use crate::mail_app::MailAppSteps;
 use crate::settings::{Settings, save_general};
 use crate::state::Ui;
 use hermod_protocol::IntroState;
+use leptos::html;
 use leptos::prelude::*;
+use wasm_bindgen::JsCast;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -130,8 +132,10 @@ pub(crate) fn IntroWizard() -> impl IntoView {
 fn IntroBody() -> impl IntoView {
     let intro = expect_context::<Intro>();
     let step = move || intro.step.get().unwrap_or(Step::Account);
+    let body = NodeRef::<html::Div>::new();
+    focus_primary_on_step_change(intro, body);
     view! {
-        <div class="dialog-body intro">
+        <div class="dialog-body intro" node_ref=body>
             <div class="intro-progress" role="img" aria-label=move || format!("Step {} of {}", step().index() + 1, STEPS.len())>
                 {STEPS.into_iter().map(|dot| view! {
                     <span class="intro-dot" class:done={move || dot.index() < step().index()} class:current={move || dot == step()}></span>
@@ -147,6 +151,32 @@ fn IntroBody() -> impl IntoView {
     }
 }
 
+/// The browser honours `autofocus` only as the dialog opens; a later step's main button is
+/// focused here, once the step is drawn. The old one may be gone (Back on the first step).
+fn focus_primary_on_step_change(intro: Intro, body: NodeRef<html::Div>) {
+    Effect::new(move |_| {
+        intro.step.track();
+        request_animation_frame(move || {
+            let button = body
+                .try_get_untracked()
+                .flatten()
+                .and_then(|body| body.query_selector("[autofocus]").ok().flatten())
+                .and_then(|found| found.dyn_into::<web_sys::HtmlElement>().ok());
+            if let Some(button) = button
+                && let Err(error) = button.focus()
+            {
+                web_sys::console::error_1(&error);
+            }
+        });
+    });
+}
+
+/// Whether the first step still waits for its account: "Add account" is its main button then,
+/// not "Next".
+fn needs_account(step: Step, has_account: bool) -> bool {
+    step == Step::Account && !has_account
+}
+
 /// Skip, Back and Next (Done at the end).
 #[component]
 fn IntroActions() -> impl IntoView {
@@ -160,6 +190,7 @@ fn IntroActions() -> impl IntoView {
         None => {}
     };
     let last = move || step().neighbour(true).is_none();
+    let secondary = move || needs_account(step(), !ui.accounts.with(Vec::is_empty));
     view! {
         <div class="dialog-actions intro-actions">
             <Show when=move || !last()>
@@ -170,7 +201,8 @@ fn IntroActions() -> impl IntoView {
                     <Icon icon=icondata::LuArrowLeft />"Back"
                 </button>
             </Show>
-            <button type="button" class="primary" autofocus on:click=move |_| go(true)>
+            <button type="button" class:primary=move || !secondary() autofocus=move || !secondary()
+                on:click=move |_| go(true)>
                 {move || if last() { "Done" } else { "Next" }}
                 <Show when=move || !last()><Icon icon=icondata::LuArrowRight /></Show>
             </button>
@@ -207,6 +239,7 @@ fn AccountStep() -> impl IntoView {
         intro.step.set(Some(Step::MailApp));
         ui.adding_account().set(true);
     };
+    let none = move || needs_account(Step::Account, !ui.accounts.with(Vec::is_empty));
     view! {
         <StepHeader icon=icondata::LuUserPlus title="Add your mail account"
             text="Type your address and Hermod finds the server settings. It keeps a copy of your mail on this computer, so you can read and search offline." />
@@ -221,9 +254,9 @@ fn AccountStep() -> impl IntoView {
                     }.into_any()
                 }
             }}
-            <button type="button" on:click=add>
+            <button type="button" class:primary=none autofocus=none on:click=add>
                 <Icon icon=icondata::LuUserPlus />
-                {move || if ui.accounts.with(Vec::is_empty) { "Add account" } else { "Add another account" }}
+                {move || if none() { "Add account" } else { "Add another account" }}
             </button>
         </div>
     }
@@ -243,6 +276,16 @@ fn MailAppStep() -> impl IntoView {
 
 #[component]
 fn ShortcutsStep() -> impl IntoView {
+    let ui = expect_context::<Ui>();
+    // Without an account there is no sidebar yet.
+    let help = move || {
+        if ui.accounts.with(Vec::is_empty) {
+            "Once you have an account, Help (?) at the bottom of the sidebar has every shortcut \
+             and this tour."
+        } else {
+            "Help (?) at the bottom of the sidebar has every shortcut and opens this tour again."
+        }
+    };
     let tour = TOUR
         .iter()
         .map(|(shown, description)| {
@@ -256,7 +299,7 @@ fn ShortcutsStep() -> impl IntoView {
         <StepHeader icon=icondata::LuKeyboard title="Work from the keyboard"
             text="Single keys act on the list and the open message, outside text fields." />
         <dl class="intro-shortcuts">{tour}</dl>
-        <p class="hint">"Help (?) at the bottom of the sidebar has every shortcut and opens this tour again."</p>
+        <p class="hint">{help}</p>
     }
 }
 
@@ -269,6 +312,13 @@ mod tests {
         assert!(needs_saving(true, IntroState::Due));
         assert!(!needs_saving(true, IntroState::Done));
         assert!(!needs_saving(false, IntroState::Due));
+    }
+
+    #[test]
+    fn adding_the_account_leads_only_the_first_step_without_one() {
+        assert!(needs_account(Step::Account, false));
+        assert!(!needs_account(Step::Account, true));
+        assert!(!needs_account(Step::MailApp, false));
     }
 
     #[test]

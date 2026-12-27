@@ -14,6 +14,7 @@ use hermod_core::collections::{CollectionBackend, RemoteItem};
 use hermod_core::contacts::{AddressBookId, ContactsBackend, RemoteAddressBook};
 use hermod_protocol::{DavCollectionKind, EngineEvent, ItemCounts};
 use hermod_store::{CollectionKind, ContactChanges, ListedCollection, NewContact, Store};
+use std::collections::HashSet;
 
 /// A contacts backend and the address books it found.
 pub(crate) struct DiscoveredBooks<Backend> {
@@ -144,8 +145,11 @@ impl Collection for AddressBook {
         Ok(SyncState {
             token: store.address_book(self.id)?.sync_token,
             stored: store.contact_versions(self.id)?,
-            dirty: dav_queue::dirty_remote_ids(store, &self.account, CollectionRef::Book(self.id))?,
         })
+    }
+
+    fn dirty(&self, store: &Store) -> Result<HashSet<String>, Error> {
+        dav_queue::dirty_remote_ids(store, &self.account, CollectionRef::Book(self.id))
     }
 
     fn store_changes(

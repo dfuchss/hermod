@@ -22,6 +22,7 @@ use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 use tokio::net::TcpListener;
 
 const DAV_ROOT: &str = "/remote.php/dav/";
@@ -98,9 +99,14 @@ struct DavState {
     failing_deletes: u32,
     /// After this many more PUT requests, the next one is answered with 503.
     failing_put: Option<u32>,
+    /// Items whose PUT and DELETE requests are answered with this status; `true`: after the
+    /// change was made.
+    failing_changes: BTreeMap<String, (StatusCode, bool)>,
     /// Items a multiget answers with this status instead of their data, collections whose
     /// REPORTs answer it, and under [`EVERYTHING`] the status of every request.
     refused: BTreeMap<String, StatusCode>,
+    /// How long a multiget takes to answer.
+    fetch_delay: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -218,7 +224,9 @@ impl FakeDavServer {
                 calendar_addresses: Vec::new(),
                 failing_deletes: 0,
                 failing_put: None,
+                failing_changes: BTreeMap::new(),
                 refused: BTreeMap::new(),
+                fetch_delay: None,
             })),
             address,
         };
@@ -434,6 +442,11 @@ impl FakeDavServer {
         }
     }
 
+    /// From now on every multiget takes `delay` to answer (it is in [`Self::requests`] at once).
+    pub fn set_fetch_delay(&self, delay: Duration) {
+        self.state().fetch_delay = Some(delay);
+    }
+
     /// The next DELETE request is answered with 503, as if the connection broke off.
     pub fn fail_next_delete(&self) {
         self.state().failing_deletes += 1;
@@ -443,6 +456,26 @@ impl FakeDavServer {
     /// connection broke off.
     pub fn fail_put_after(&self, successes: u32) {
         self.state().failing_put = Some(successes);
+    }
+
+    /// From now on every PUT and DELETE of the item is answered with `status`, unmade.
+    pub fn fail_changes(&self, href: &str, status: StatusCode) {
+        self.state()
+            .failing_changes
+            .insert(href.to_owned(), (status, false));
+    }
+
+    /// From now on every PUT and DELETE of the item that is made is answered with `status`
+    /// all the same.
+    pub fn fail_after_changes(&self, href: &str, status: StatusCode) {
+        self.state()
+            .failing_changes
+            .insert(href.to_owned(), (status, true));
+    }
+
+    /// Takes back [`Self::fail_changes`] and [`Self::fail_after_changes`].
+    pub fn accept_changes(&self, href: &str) {
+        self.state().failing_changes.remove(href);
     }
 
     /// With it, every request is answered with 503, as by a server that is down.
@@ -528,6 +561,16 @@ struct Call {
 }
 
 impl FakeDavServer {
+    /// Adds the request to [`Self::requests`]; returns how long its answer takes.
+    fn note_request(&self, call: &Call, with_login: bool) -> Option<Duration> {
+        let mut state = self.state();
+        let request = describe(call);
+        let delay = state.fetch_delay.filter(|_| request.ends_with("-multiget"));
+        state.requests.push(request);
+        state.logins.push(with_login);
+        delay
+    }
+
     async fn answer(&self, request: Request<Incoming>) -> Response<Full<Bytes>> {
         let header = |name: &str| {
             request
@@ -549,9 +592,10 @@ impl FakeDavServer {
             return status(StatusCode::BAD_REQUEST);
         };
         call.body = String::from_utf8_lossy(&body.to_bytes()).into_owned();
+        if let Some(delay) = self.note_request(&call, authorization.is_some()) {
+            tokio::time::sleep(delay).await;
+        }
         let mut state = self.state();
-        state.requests.push(describe(&call));
-        state.logins.push(authorization.is_some());
         if let Some(refused) = state.refused.get(EVERYTHING) {
             return status(*refused);
         }
@@ -912,6 +956,10 @@ fn put(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
         Some(left) => state.failing_put = Some(left - 1),
         None => {}
     }
+    let failing = state.failing_changes.get(&call.path).copied();
+    if let Some((code, false)) = failing {
+        return status(code);
+    }
     match state.collection_of(&call.path) {
         None => return status(StatusCode::CONFLICT),
         Some(collection) if collection.read_only => return status(StatusCode::FORBIDDEN),
@@ -924,6 +972,9 @@ fn put(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
     let Some(etag) = state.write(&call.path, &call.body) else {
         return status(StatusCode::CONFLICT);
     };
+    if let Some((code, true)) = failing {
+        return status(code);
+    }
     let code = if current.is_some() {
         StatusCode::NO_CONTENT
     } else {
@@ -943,6 +994,10 @@ fn delete(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
         state.failing_deletes -= 1;
         return status(StatusCode::SERVICE_UNAVAILABLE);
     }
+    let failing = state.failing_changes.get(&call.path).copied();
+    if let Some((code, false)) = failing {
+        return status(code);
+    }
     if state
         .collection_of(&call.path)
         .is_some_and(|collection| collection.read_only)
@@ -956,7 +1011,7 @@ fn delete(state: &mut DavState, call: &Call) -> Response<Full<Bytes>> {
         return refused;
     }
     state.remove(&call.path);
-    status(StatusCode::NO_CONTENT)
+    status(failing.map_or(StatusCode::NO_CONTENT, |(code, _)| code))
 }
 
 /// 412 if `If-Match` or `If-None-Match: *` does not hold for an item at `current`.

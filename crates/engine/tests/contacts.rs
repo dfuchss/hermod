@@ -832,6 +832,146 @@ async fn a_change_made_offline_is_saved_when_the_server_is_back() {
     );
 }
 
+/// The sync has already asked for the server's newer Ann when the user saves an edit of her:
+/// the edit is kept, and the user chooses.
+#[tokio::test]
+async fn an_edit_made_while_a_sync_fetches_the_contact_is_not_overwritten() {
+    let setup = Setup::new().await;
+    let href = setup.put("ann.vcf", &vcard("ann", "Ann", "ann@example.invalid"));
+    setup.sync().await;
+    let (book, ann) = (setup.book_id().await, setup.contact_named("Ann").await);
+    setup.put_over(&href, &vcard("ann", "Ann (theirs)", "ann@example.invalid"));
+    setup
+        .dav
+        .set_fetch_delay(std::time::Duration::from_millis(300));
+    let before = setup.dav.requests().len();
+    let edit = async {
+        while !setup.dav.requests()[before..]
+            .iter()
+            .any(|request| request.ends_with("addressbook-multiget"))
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let mine = vcard("ann", "Ann (mine)", "ann@mine.example.invalid");
+        setup.engine.save_contact(book, Some(ann), mine).await
+    };
+    let account = cloud();
+    let (synced, saved) = tokio::join!(setup.engine.sync_dav(&account), edit);
+    synced.expect("sync");
+    saved.expect("saved here");
+    setup.replay().await;
+
+    assert_eq!(setup.emails("ann").await, vec!["ann@mine.example.invalid"]);
+    assert_eq!(
+        setup.single_conflict().await.problem,
+        DavProblem::ChangedThere
+    );
+    let there = setup.dav.data(&href).expect("kept");
+    assert!(there.contains("Ann (theirs)"), "{there}");
+}
+
+/// Ann on the server and here, with an edit the server answers with `status`; returns her
+/// href too.
+async fn with_a_failing_edit_of_ann(status: http::StatusCode) -> (Setup, String) {
+    let setup = Setup::new().await;
+    let href = setup.put("ann.vcf", &vcard("ann", "Ann", "ann@example.invalid"));
+    setup.sync().await;
+    setup.dav.fail_changes(&href, status);
+    setup
+        .engine
+        .save_contact(
+            setup.book_id().await,
+            Some(setup.contact_named("Ann").await),
+            vcard("ann", "Ann (mine)", "ann@mine.example.invalid"),
+        )
+        .await
+        .expect("saved here");
+    (setup, href)
+}
+
+#[tokio::test]
+async fn a_change_the_server_fails_on_holds_back_neither_the_others_nor_the_sync() {
+    let (setup, href) = with_a_failing_edit_of_ann(http::StatusCode::INTERNAL_SERVER_ERROR).await;
+    let book = setup.book_id().await;
+    let bob = setup
+        .engine
+        .save_contact(book, None, vcard("bob", "Bob", "bob@example.invalid"))
+        .await
+        .expect("saved here");
+    setup.put("eve.vcf", &vcard("eve", "Eve", "eve@example.invalid"));
+
+    let error = setup.engine.sync_dav(&cloud()).await.unwrap_err();
+    assert!(error.to_string().contains("Ann (mine)"), "{error}");
+    let bob = setup.engine.contact(bob).await.expect("bob").remote_id;
+    assert!(setup.dav.data(&bob).is_some(), "Bob is on the server");
+    assert_eq!(setup.emails("eve").await, vec!["eve@example.invalid"]);
+    // Ann's change is not lost to the sync, and nothing for the user to settle.
+    assert_eq!(setup.emails("ann").await, vec!["ann@mine.example.invalid"]);
+    assert_eq!(setup.conflicts().await, Vec::new());
+    assert_eq!(
+        setup.engine.pending_dav_changes().await.expect("pending"),
+        vec![(cloud(), 1)]
+    );
+
+    setup.dav.accept_changes(&href);
+    setup.sync().await;
+    assert!(
+        setup
+            .dav
+            .data(&href)
+            .expect("ann")
+            .contains("FN:Ann (mine)")
+    );
+}
+
+#[tokio::test]
+async fn a_change_made_although_the_server_reported_a_failure_counts_as_saved() {
+    let setup = Setup::new().await;
+    setup.sync().await;
+    let href = format!("{}bob.vcf", setup.book);
+    setup
+        .dav
+        .fail_after_changes(&href, http::StatusCode::BAD_GATEWAY);
+    setup
+        .engine
+        .save_contact(
+            setup.book_id().await,
+            None,
+            vcard("bob", "Bob", "bob@example.invalid"),
+        )
+        .await
+        .expect("saved here");
+    // Whichever replay came first, the next one finds the contact there.
+    let _ = setup.engine.sync_dav(&cloud()).await;
+    setup.sync().await;
+    assert_eq!(setup.emails("bob").await, vec!["bob@example.invalid"]);
+    assert_eq!(setup.dav.hrefs(&setup.book), vec![href]);
+    assert_eq!(setup.conflicts().await, Vec::new());
+    assert_eq!(
+        setup.engine.pending_dav_changes().await.expect("pending"),
+        Vec::new()
+    );
+}
+
+#[tokio::test]
+async fn a_change_without_space_on_the_server_waits_for_the_users_choice() {
+    let (setup, href) = with_a_failing_edit_of_ann(http::StatusCode::INSUFFICIENT_STORAGE).await;
+    setup.replay().await;
+    let conflict = setup.single_conflict().await;
+    assert!(
+        matches!(&conflict.problem, DavProblem::Refused(reason) if reason.contains("no space")),
+        "{conflict:?}"
+    );
+    setup
+        .engine
+        .resolve_dav_conflict(conflict.id, ConflictChoice::TakeTheirs)
+        .await
+        .expect("discarded");
+    setup.dav.accept_changes(&href);
+    setup.sync().await;
+    assert_eq!(setup.emails("ann").await, vec!["ann@example.invalid"]);
+}
+
 #[tokio::test]
 async fn a_read_only_address_book_refuses_changes() {
     let setup = Setup::new().await;

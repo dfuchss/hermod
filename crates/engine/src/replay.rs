@@ -88,7 +88,8 @@ struct Step {
 enum StoreCondition {
     /// From this modseq (the queued one, or a newer one recorded since).
     UnchangedSince(ModSeq),
-    /// Unconditionally: no CONDSTORE, or the message moved since, so no modseq of it is known.
+    /// Unconditionally: no CONDSTORE, or no modseq of the message is known (it moved since, or
+    /// no completed sync covers it yet).
     None,
 }
 
@@ -201,7 +202,9 @@ impl Step {
 /// The `UNCHANGEDSINCE` of a flag change: the queued modseq, or a newer one recorded by an
 /// earlier replay of this message. Moved since it was queued: the queued modseq belongs to the
 /// old mailbox, so the STORE is unconditional (the user's change was made on the message as
-/// it was then).
+/// it was then). So it is while no modseq of the message is known
+/// ([`hermod_store::MessageState::known_modseq`]): one queued all the same was the mailbox's
+/// from before the message was in it.
 fn flag_condition(
     store: &Store,
     operation: &Operation,
@@ -223,13 +226,14 @@ fn flag_condition(
     if detection == ChangeDetection::UidAndFlagDiff || moved {
         return StoreCondition::None;
     }
-    let known = store
-        .message_state(queued.message)
-        .ok()
-        .and_then(|state| state.known_modseq);
-    (*unchanged_since)
-        .max(known)
-        .map_or(StoreCondition::None, StoreCondition::UnchangedSince)
+    let modseq = match store.message_state(queued.message) {
+        Ok(state) => state
+            .known_modseq
+            .map(|known| unchanged_since.map_or(known, |queued| queued.max(known))),
+        // The row is gone: only the queued one is left.
+        Err(_) => *unchanged_since,
+    };
+    modseq.map_or(StoreCondition::None, StoreCondition::UnchangedSince)
 }
 
 /// Where the message is now; the queued target if the row is gone.
@@ -1108,13 +1112,14 @@ async fn finish<C: Connector>(context: &ActorContext<C>, steps: Vec<Step>) -> Re
         .await
 }
 
-/// Drops changes the server refused; a moved or deleted message shows where it is again.
+/// Drops changes the server refused; a moved or deleted message shows again where it is (or
+/// where a later move still queued puts it).
 async fn give_up<C: Connector>(context: &ActorContext<C>, steps: Vec<Step>) -> Result<(), Error> {
     context
         .store
         .run(move |store| {
             for step in steps {
-                revert_locally(store, &step.operation);
+                revert_locally(store, step.queued.id, &step.operation);
                 store.remove_operation(step.queued.id)?;
             }
             Ok(())

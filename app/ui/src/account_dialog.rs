@@ -11,10 +11,13 @@ use crate::dialog::Modal;
 use crate::discovery::{
     EmailStep, FoundSummary, Prefill, address_domain, hosts_to_confirm, may_save,
 };
+use crate::errors::{ErrorKind, readable, sentence};
 use crate::key_setup::KeySetup;
 use crate::state::{NoticeKind, Ui};
 use crate::technical_text::technical_text;
-use hermod_protocol::{Discovery, FoundDav, NewAccount, PopOptions};
+use hermod_protocol::{
+    AddedAccount, Discovery, FoundDav, LoginFailure, LoginServer, NewAccount, PopOptions,
+};
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
@@ -67,6 +70,15 @@ impl PopChoices {
             )),
             delete_when_deleted: RwSignal::new(options.delete_when_deleted_locally),
         }
+    }
+
+    /// Tracks every choice.
+    fn track(self) {
+        self.pop3.track();
+        self.leave_on_server.track();
+        self.delete_after.track();
+        self.days.track();
+        self.delete_when_deleted.track();
     }
 
     /// The options to send; None for an IMAP account.
@@ -219,6 +231,69 @@ pub(crate) fn AccountKindPicker(contacts: RwSignal<bool>) -> impl IntoView {
     }
 }
 
+/// Lists the added account and says if its password could not be stored.
+fn list_added(ui: Ui, added: AddedAccount) {
+    if let Some(keyring_error) = added.keyring_error {
+        ui.notify(
+            NoticeKind::Info,
+            format!(
+                "The OS keyring is unavailable ({keyring_error}); the password of {} is kept \
+                 until Hermod quits.",
+                added.account.id
+            ),
+        );
+    }
+    ui.accounts.update(|accounts| accounts.push(added.account));
+}
+
+/// What to tell the user about a failed login: which server it was and what to check.
+fn login_failure_text(failure: &LoginFailure) -> String {
+    let server = match failure.server {
+        LoginServer::Incoming => "incoming mail server",
+        LoginServer::Sending => "sending server (SMTP)",
+    };
+    let kind = if failure.refused {
+        ErrorKind::Password
+    } else {
+        readable(&failure.reason).kind
+    };
+    let problem = match kind {
+        ErrorKind::Password => {
+            format!("The {server} refused the user name or password. Check both, then try again.")
+        }
+        ErrorKind::Offline => format!(
+            "The {server} can't be reached. Check its name and port and your internet \
+             connection, then try again."
+        ),
+        ErrorKind::Certificate => format!(
+            "The certificate of the {server} isn't trusted, so Hermod did not log in. Check the \
+             server's name."
+        ),
+        _ => format!(
+            "The login to the {server} failed. {}",
+            sentence(failure.reason.trim())
+        ),
+    };
+    format!("{problem} The account was not added.")
+}
+
+/// The form's error, scrolled to where the user sees it.
+#[component]
+fn FormError(error: RwSignal<Option<String>>) -> impl IntoView {
+    move || {
+        error.get().map(|message| {
+            let line = NodeRef::<leptos::html::P>::new();
+            line.on_load(|line| line.scroll_into_view());
+            view! {
+                <p class="form-error" role="alert" node_ref=line>
+                    <Icon icon=icondata::LuCircleAlert />
+                    {message}
+                </p>
+            }
+        })
+    }
+}
+
 #[component]
 fn AccountForm(
     contacts: RwSignal<bool>,
@@ -235,7 +310,10 @@ fn AccountForm(
     let pop = PopChoices::new(prefill.pop3);
     let password = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
-    let busy = RwSignal::new(false);
+    // What the form does right now, as its button says it.
+    let busy = RwSignal::new(None::<&'static str>);
+    // The account whose login failed last: it can be added all the same, as it was checked.
+    let failed = RwSignal::new(None::<NewAccount>);
     let trusted = RwSignal::new(false);
     // The form replaces the address step in an open dialog, where `autofocus` does nothing.
     let name = NodeRef::<leptos::html::Input>::new();
@@ -260,13 +338,23 @@ fn AccountForm(
             trusted.set(false);
         }
     });
-    let allowed = move || {
+    let allowed = Memo::new(move |_| {
         settings
             .as_ref()
             .is_none_or(|found| foreign.with(|hosts| may_save(Some(found), hosts, trusted.get())))
-    };
-    let submit = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
+    });
+    // Only for what was checked: after an edit, the login is tried again first.
+    let may_skip_check = Memo::new(move |_| {
+        fields.track();
+        pop.track();
+        password.track();
+        failed.with(|failed| {
+            failed.is_some() && *failed == fields.account(pop, password.get_untracked()).ok()
+        })
+    });
+    let add = move |unchecked: bool| {
+        error.set(None);
+        failed.set(None);
         let account = match fields.account(pop, password.get_untracked()) {
             Ok(account) => account,
             Err(message) => {
@@ -274,24 +362,45 @@ fn AccountForm(
                 return;
             }
         };
-        busy.set(true);
+        busy.set(Some(if unchecked {
+            "Adding…"
+        } else {
+            "Checking…"
+        }));
         leptos::task::spawn_local(async move {
-            match api::add_account(&account).await {
-                Ok(added) => {
-                    if let Some(keyring_error) = added.keyring_error {
-                        ui.notify(
-                            NoticeKind::Info,
-                            format!(
-                                "The OS keyring is unavailable ({keyring_error}); the password \
-                                 of {} is kept until Hermod quits.",
-                                added.account.id
-                            ),
-                        );
+            if !unchecked {
+                let checked = api::check_account_login(&account).await;
+                // Closed or left while it was checked: that called the adding off.
+                if busy.try_get_untracked().is_none() {
+                    return;
+                }
+                let problem = match checked {
+                    Ok(None) => None,
+                    Ok(Some(failure)) => {
+                        let _ = failed.try_set(Some(account.clone()));
+                        Some(login_failure_text(&failure))
                     }
+                    Err(message) => Some(message),
+                };
+                if problem.is_some() {
+                    let _ = busy.try_set(None);
+                    let _ = error.try_set(problem);
+                    return;
+                }
+                let _ = busy.try_set(Some("Adding…"));
+            }
+            let result = api::add_account(&account).await;
+            // The dialog may have been closed meanwhile (or be back at the address), its
+            // form's signals with it.
+            let form_open = busy.try_set(None).is_none();
+            match result {
+                Ok(added) => {
                     let id = added.account.id.clone();
                     let sending = added.account.sender.is_some();
-                    ui.accounts.update(|accounts| accounts.push(added.account));
-                    if sending {
+                    list_added(ui, added);
+                    if !form_open {
+                        ui.notify(NoticeKind::Success, format!("Added {id}."));
+                    } else if sending {
                         // Its own key next, then contacts and calendars the search found.
                         ui.notify(NoticeKind::Success, format!("Added {id}."));
                         stage.set(Stage::Keys(id));
@@ -303,13 +412,15 @@ fn AccountForm(
                         ui.adding_account().set(false);
                     }
                 }
-                // The dialog may have been closed meanwhile, its form's signals with it.
                 Err(message) => {
                     let _ = error.try_set(Some(message));
                 }
             }
-            let _ = busy.try_set(false);
         });
+    };
+    let submit = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        add(false);
     };
     view! {
         <form class="dialog-body form account-form" on:submit=submit>
@@ -317,7 +428,7 @@ fn AccountForm(
                 <div class="dialog-icon"><Icon icon=icondata::LuUserPlus /></div>
                 <div>
                     <h3>"Add account"</h3>
-                    <p>"Check the settings, then add the account; Hermod connects to your mail server directly."</p>
+                    <p>"Check the settings, then add the account; Hermod logs in to your servers directly before it saves anything."</p>
                 </div>
                 <button type="button" class="change-address" on:click=move |_| stage.set(Stage::Address)>
                     <Icon icon=icondata::LuArrowLeft />
@@ -329,22 +440,16 @@ fn AccountForm(
             <label>"Account name" <input required node_ref=name placeholder="Work" bind:value=fields.id /></label>
             <IncomingFields fields pop password />
             <SendingFields fields />
-            {move || {
-                error
-                    .get()
-                    .map(|message| {
-                        view! {
-                            <p class="form-error" role="alert">
-                                <Icon icon=icondata::LuCircleAlert />
-                                {message}
-                            </p>
-                        }
-                    })
-            }}
+            <FormError error />
             <div class="dialog-actions">
                 <button type="button" on:click=move |_| ui.adding_account().set(false)>"Cancel"</button>
-                <button type="submit" class="primary" disabled=move || busy.get() || !allowed()>
-                    {move || if busy.get() { "Adding…" } else { "Add account" }}
+                <Show when=move || may_skip_check.get()>
+                    <button type="button" disabled=move || busy.get().is_some() || !allowed.get() on:click=move |_| add(true)>
+                        "Add without checking"
+                    </button>
+                </Show>
+                <button type="submit" class="primary" disabled=move || busy.get().is_some() || !allowed.get()>
+                    {move || busy.get().unwrap_or("Add account")}
                 </button>
             </div>
         </form>
@@ -400,6 +505,25 @@ impl Fields {
             smtp_port: RwSignal::new(form.smtp_port.to_string()),
             smtp_username: RwSignal::new(form.smtp_username.clone()),
         }
+    }
+
+    /// Tracks every field.
+    fn track(self) {
+        for text in [
+            self.id,
+            self.host,
+            self.port,
+            self.username,
+            self.email,
+            self.display_name,
+            self.smtp_host,
+            self.smtp_port,
+            self.smtp_username,
+        ] {
+            text.track();
+        }
+        self.starttls.track();
+        self.smtp_starttls.track();
     }
 
     /// The incoming and the SMTP server as typed now.
@@ -657,6 +781,38 @@ mod tests {
         assert_eq!(default_port(false, true), 143);
         assert_eq!(default_port(true, false), 995);
         assert_eq!(default_port(true, true), 110);
+    }
+
+    #[test]
+    fn a_failed_login_names_the_server_and_what_to_check() {
+        let text = |server, refused, reason: &str| {
+            login_failure_text(&LoginFailure {
+                server,
+                refused,
+                reason: reason.to_owned(),
+            })
+        };
+        let refused = text(
+            LoginServer::Incoming,
+            true,
+            "POP3: the server refused the login",
+        );
+        assert!(
+            refused.starts_with("The incoming mail server refused"),
+            "{refused}"
+        );
+        let silent = text(LoginServer::Sending, false, "the login timed out after 40s");
+        assert!(
+            silent.starts_with("The sending server (SMTP) can't be reached"),
+            "{silent}"
+        );
+        assert!(!silent.contains("Your changes are kept"), "{silent}");
+        let other = text(LoginServer::Sending, false, "the server is closing");
+        assert_eq!(
+            other,
+            "The login to the sending server (SMTP) failed. The server is closing. The account \
+             was not added."
+        );
     }
 
     #[test]

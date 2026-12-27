@@ -208,14 +208,27 @@ impl Store {
         account: &AccountId,
         now: i64,
     ) -> Result<Option<OutgoingEntry>, Error> {
+        self.due_outgoing_except(account, now, &[])
+    }
+
+    /// [`Store::due_outgoing`] without the mail `except` (ids).
+    fn due_outgoing_except(
+        &self,
+        account: &AccountId,
+        now: i64,
+        except: &[i64],
+    ) -> Result<Option<OutgoingEntry>, Error> {
+        let except: Vec<String> = except.iter().map(ToString::to_string).collect();
+        let except = format!("[{}]", except.join(","));
         Ok(self
             .connection
             .prepare_cached(&format!(
                 "SELECT {OUTBOX_COLUMNS} FROM outbox
                  WHERE account_id = ?1 AND state = 'queued' AND not_before <= ?2
+                     AND id NOT IN (SELECT value FROM json_each(?3))
                  ORDER BY id LIMIT 1"
             ))?
-            .query_row(params![account.to_string(), now], outgoing_from_row)
+            .query_row(params![account.to_string(), now, except], outgoing_from_row)
             .optional()?)
     }
 
@@ -230,8 +243,19 @@ impl Store {
         account: &AccountId,
         now: i64,
     ) -> Result<Option<OutgoingEntry>, Error> {
+        self.claim_due_outgoing_except(account, now, &[])
+    }
+
+    /// [`Store::claim_due_outgoing`] without the mail `except` (ids): mail the server put off,
+    /// queued again, does not hold up the mail behind it.
+    pub fn claim_due_outgoing_except(
+        &self,
+        account: &AccountId,
+        now: i64,
+        except: &[i64],
+    ) -> Result<Option<OutgoingEntry>, Error> {
         self.durably(|store| {
-            let Some(mut entry) = store.due_outgoing(account, now)? else {
+            let Some(mut entry) = store.due_outgoing_except(account, now, except)? else {
                 return Ok(None);
             };
             store.set_outgoing_state(entry.id, OutboxState::Queued, OutboxState::Sending, None)?;
@@ -561,6 +585,26 @@ mod tests {
         assert_eq!(parked.state, OutboxState::Failed);
         assert_eq!(parked.error.as_deref(), Some("maybe sent"));
         assert_eq!(store.take_held_outgoing(batch, 0).unwrap(), None);
+    }
+
+    #[test]
+    fn mail_queued_again_can_be_passed_over_for_the_mail_behind_it() {
+        let (_directory, store, account) = setup();
+        let (_, first) = queue(&store, &account, b"first", 0);
+        let (_, second) = queue(&store, &account, b"second", 0);
+        let claim = |except: &[i64]| {
+            let claimed = store.claim_due_outgoing_except(&account, 1, except);
+            claimed.unwrap().map(|entry| entry.id)
+        };
+        assert_eq!(claim(&[]), Some(first));
+        assert!(
+            store
+                .set_outgoing_state(first, OutboxState::Sending, OutboxState::Queued, None)
+                .unwrap()
+        );
+        assert_eq!(claim(&[first]), Some(second));
+        assert_eq!(claim(&[first]), None, "the second is being sent");
+        assert_eq!(claim(&[]), Some(first), "the next run tries it again");
     }
 
     #[test]

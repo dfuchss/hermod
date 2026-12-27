@@ -14,6 +14,11 @@ use leptos::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
+/// Whether this page is the main window, not a compose or message window.
+fn in_main_window() -> bool {
+    !crate::message_window::is_message_window() && !crate::compose::is_compose_window()
+}
+
 /// What the message list shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ListSource {
@@ -510,7 +515,8 @@ impl Ui {
         leptos::logging::warn!("{error}");
         let readable = errors::readable(error);
         let action = match readable.kind {
-            ErrorKind::Offline => Some(ToastAction::Reconnect),
+            // The other windows may not ask for a sync.
+            ErrorKind::Offline if in_main_window() => Some(ToastAction::Reconnect),
             _ => None,
         };
         self.toast(NewToast {
@@ -731,13 +737,17 @@ impl Ui {
 
     /// Loads the mailboxes of an account; opens its INBOX if nothing is open yet. With
     /// `changed`, the open mailbox of this account is loaded again too. Before the account
-    /// list is loaded (a sync event can come first), nothing opens: the order that decides
-    /// which INBOX wins is not known yet, and [`Self::load_accounts`] loads every account
-    /// again in that order.
+    /// list is loaded (a sync event can come first), nothing opens and nothing is kept: the
+    /// order that decides which INBOX wins is not known yet, and [`Self::load_accounts`] loads
+    /// every account again in that order. An INBOX kept here would no longer count as new then,
+    /// and leave the place to the next account's.
     pub(crate) async fn load_mailboxes(self, account: &str, changed: bool) {
         let Some(mailboxes) = self.report(api::list_mailboxes(account).await) else {
             return;
         };
+        if self.accounts.with_untracked(Vec::is_empty) {
+            return;
+        }
         let open = self.mailbox.get_untracked();
         let inbox = mailboxes.iter().find(|mailbox| mailbox.name == "INBOX");
         let had_inbox = self.mailboxes.with_untracked(|all| {

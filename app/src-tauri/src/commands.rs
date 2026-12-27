@@ -18,10 +18,10 @@ use hermod_protocol::{
     AppInfo, AutocryptAdvice, CalendarOverrideChange, CalendarSummary, CancelAction, ComposeDraft,
     ComposeOpen, DavAccountSummary, DavCollectionDefault, DavCollectionSync, DisplayMessage,
     FailedMail, FoundKey, GeneralSettings, HtmlPreference, HtmlScope, Identity, Invitation,
-    InvitationResponse, MailLayout, MailboxSummary, MessageAuthentication, MessageFilter,
-    MessageSort, MessageSummary, NewAccount, NewDavAccount, PinnedKey, ProtectionScheme,
-    RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest,
-    SenderCrypto, Signature,
+    InvitationResponse, LoginFailure, MailLayout, MailboxSummary, MessageAuthentication,
+    MessageFilter, MessageSort, MessageSummary, NewAccount, NewDavAccount, PinnedKey,
+    ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage,
+    SearchRequest, SenderCrypto, Signature,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -40,6 +40,16 @@ pub(crate) fn app_info() -> AppInfo {
 #[tauri::command]
 pub(crate) fn list_accounts(state: State<'_, AppState>) -> Vec<AccountSummary> {
     state.engine.accounts()
+}
+
+/// Tries the logins to the servers of an account that is not added yet; nothing is saved.
+/// Returns what failed, if anything did.
+#[tauri::command]
+pub(crate) async fn check_account_login(
+    state: State<'_, AppState>,
+    account: NewAccount,
+) -> CommandResult<Option<LoginFailure>> {
+    Box::pin(mail::check_account_login(&state.engine, &account)).await
 }
 
 /// Adds the account, then syncs and watches it in the background.

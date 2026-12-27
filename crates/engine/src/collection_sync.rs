@@ -17,9 +17,12 @@ const FETCH_BATCH: usize = 100;
 
 /// Where the items of one collection are stored.
 pub(crate) trait Collection: Clone + Send + 'static {
-    /// The stored sync token, the stored version of each item by remote id, and the remote ids
-    /// of items with waiting changes (left alone: neither fetched nor removed).
+    /// The stored sync token and the stored version of each item by remote id.
     fn sync_state(&self, store: &Store) -> Result<SyncState, Error>;
+
+    /// The remote ids of items with waiting changes (left alone: neither fetched, stored nor
+    /// removed).
+    fn dirty(&self, store: &Store) -> Result<HashSet<String>, Error>;
 
     /// Stores the fetched items and drops the removed ones (remote ids) in one transaction;
     /// returns how many items were unreadable (stored all the same, so they are not fetched
@@ -40,7 +43,6 @@ pub(crate) trait Collection: Clone + Send + 'static {
 pub(crate) struct SyncState {
     pub(crate) token: Option<String>,
     pub(crate) stored: HashMap<String, String>,
-    pub(crate) dirty: HashSet<String>,
 }
 
 /// Brings one collection up to date; returns what changed.
@@ -50,12 +52,10 @@ pub(crate) async fn sync_collection<B: CollectionBackend, K: Collection>(
     collection: K,
     remote: &str,
 ) -> Result<ItemCounts, Error> {
-    let state = collection.clone();
-    let SyncState {
-        token,
-        stored,
-        dirty,
-    } = store.try_run(move |store| state.sync_state(store)).await?;
+    let target = collection.clone();
+    let (SyncState { token, stored }, dirty) = store
+        .try_run(move |store| Ok((target.sync_state(store)?, target.dirty(store)?)))
+        .await?;
     let (set, reset) = match backend.changes(remote, token.as_deref()).await {
         Err(BackendError::InvalidSyncToken) if token.is_some() => {
             (backend.changes(remote, None).await?, true)
@@ -88,19 +88,33 @@ pub(crate) async fn sync_collection<B: CollectionBackend, K: Collection>(
         let removed = std::mem::take(&mut removals);
         let target = collection.clone();
         let skipped = store
-            .run(move |store| target.store_changes(store, items, removed))
+            .try_run(move |store| store_unless_dirty(&target, store, items, removed))
             .await?;
         counts.skipped = counts.skipped.saturating_add(skipped);
     }
     count(&mut counts.removed, removals.len());
     let token = set.token;
     store
-        .run(move |store| {
-            collection.store_changes(store, Vec::new(), removals)?;
-            collection.set_sync_token(store, token.as_deref())
+        .try_run(move |store| {
+            store_unless_dirty(&collection, store, Vec::new(), removals)?;
+            Ok(collection.set_sync_token(store, token.as_deref())?)
         })
         .await?;
     Ok(counts)
+}
+
+/// Stores a step of the sync, but leaves alone what the user changed since the sync began: the
+/// replay of that change finds the server's newer version and lets the user choose.
+fn store_unless_dirty<K: Collection>(
+    collection: &K,
+    store: &mut Store,
+    mut items: Vec<RemoteItem>,
+    mut removals: Vec<String>,
+) -> Result<u32, Error> {
+    let dirty = collection.dirty(store)?;
+    items.retain(|item| !dirty.contains(&item.id));
+    removals.retain(|id| !dirty.contains(id));
+    Ok(collection.store_changes(store, items, removals)?)
 }
 
 /// What to fetch and what to remove to catch up with `changes`.

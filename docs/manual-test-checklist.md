@@ -30,8 +30,8 @@ the app shows a red "Insecure local test connection" notice and a "NO TLS" tag).
 
 1. `colima start --cpu 3 --memory 3 --disk 20 --vm-type vz` (first time: pulls ~3.2 GB of images)
 2. `scripts/dev-servers.sh start`: creates and seeds the servers once (about a minute); later runs only start them.
-3. Quit any running Hermod (single instance), then `scripts/dev-app.sh`: writes `~/.hermod-dev/app` (accounts file, data dir, GnuPG home), puts the fictional passwords into the macOS keychain (`org.fuchss.hermod` / `dev-*`), builds `hermod` (debug), runs `trunk serve` and starts the app. `scripts/dev-app.sh --setup` only sets up and syncs every account once with the engine.
-4. Done: quit the app, `scripts/dev-servers.sh stop`, `colima stop`. Clean up with `scripts/dev-app.sh --clean` (app dir and keychain entries) and `scripts/dev-servers.sh reset` (fresh servers) or `rm -rf ~/.hermod-dev`.
+3. Quit any running Hermod (single instance), then `scripts/dev-app.sh`: writes `~/.hermod-dev/app` (accounts file, data dir, GnuPG home), puts the fictional passwords into the macOS keychain (`org.fuchss.hermod.secrets`, one entry), builds `hermod` (debug), runs `trunk serve` and starts the app. `scripts/dev-app.sh --setup` only sets up and syncs every account once with the engine.
+4. Done: quit the app, `scripts/dev-servers.sh stop`, `colima stop`. Clean up with `scripts/dev-app.sh --clean` (app dir and keychain entry) and `scripts/dev-servers.sh reset` (fresh servers) or `rm -rf ~/.hermod-dev`.
 
 | Account | What | Notes |
 |---|---|---|
@@ -63,9 +63,9 @@ untrusted throwaway CA. Any other build (e.g. the bundle) runs against them afte
 - [ ] Connection dots in the sidebar: watch them while the demo syncs. Expected: each account shows a status dot that changes between connecting/connected states, tooltip names the state.
 - [ ] **[DOCKER]** Take the servers away: `scripts/dev-servers.sh stop` while the app runs. Expected: dots turn to offline/error, cached mail stays readable; `scripts/dev-servers.sh start` restores the dots without restart.
 - [ ] **[DOCKER]** With the dev app running, start a second one: `eval "$(scripts/dev-app.sh --env)"; target/debug/hermod`. Expected: refused (data dir lock / single instance), the first keeps running.
-- [ ] `HERMOD_DEMO_VIEW=add-account`. Expected: form validates host/port/security, password field masked; Debug/log never shows the password.
+- [ ] `HERMOD_DEMO_VIEW=add-account`. Expected: form validates host/port/security, password field masked; Debug/log never shows the password. The password `wrong` is refused and a server under `offline.example` is unreachable: the form stays open with the reason and offers "Add without checking".
 - [ ] `HERMOD_DEMO_VIEW=add-pop3`. Expected: form preset to POP3 with leave-on-server / delete-after-N-days / delete-when-deleted-here options.
-- [ ] **[DOCKER]** `dev-dave` starts with a wrong password. Expected: a clear password error under it, no retry storm (`docker logs hermod-dev-mail 2>&1 | grep -c 'auth failed'` stays small); "Enter password" with `Fictional-Dave-Pass-4` syncs it, the keychain then holds it (`security find-generic-password -s org.fuchss.hermod -a dev-dave -w`), `~/.hermod-dev/app/accounts.toml` holds no password.
+- [ ] **[DOCKER]** `dev-dave` starts with a wrong password. Expected: a clear password error under it, no retry storm (`docker logs hermod-dev-mail 2>&1 | grep -c 'auth failed'` stays small); "Enter password" with `Fictional-Dave-Pass-4` syncs it, the keychain then holds it (`security find-generic-password -s org.fuchss.hermod.secrets -a "passwords:$HOME/.hermod-dev/app/accounts.toml" -w`), `~/.hermod-dev/app/accounts.toml` holds no password.
 - [ ] **[DOCKER]** Add an account in the app for host `127.0.0.1`, port 10993 (TLS), user `carol@example.test`. Expected: refused with an untrusted-certificate error; the form offers no plain-text option.
 - [ ] **[DOCKER]** Insecure marker: with the dev accounts, the sidebar shows the red "Insecure local test connection" notice listing all `dev-*` accounts and a "NO TLS" tag on each mail account. Edit `~/.hermod-dev/app/accounts.toml`, set one IMAP host to `example.org`, restart. Expected: that account is refused at once ("not this computer"), nothing is sent.
 
@@ -211,7 +211,7 @@ untrusted throwaway CA. Any other build (e.g. the bundle) runs against them afte
 - [ ] Remote images setting: always load vs. ask. Expected: reader follows it.
 - [ ] Folder setup: change Sent/Drafts/Trash/Archive mapping. Expected: later actions use the chosen folders.
 - [ ] Edit an account (host, password). Expected: saved, reconnect uses the new values.
-- [ ] Remove an account. Expected: confirmation; its mail disappears from the UI; keychain entry removed.
+- [ ] Remove an account. Expected: confirmation; its mail disappears from the UI; its password is gone from the keychain entry.
 - [ ] Settings changed, restart the app. Expected: persisted.
 - [ ] **[DOCKER]** Settings → Storage → Location: *Show in Finder* opens the data folder. *Move…* into a new, empty folder on another drive (a USB stick or a disk image). Expected: the dialog names the folder, the space needed and the free space; *Move* shows progress, then Hermod restarts; Location shows the new folder, all mail, drafts and local folders are there, and *Old copy* names the old folder. `hermod-cli list INBOX` (app quit) lists the same mail.
 - [ ] Move again into a folder with other files, into a subfolder of the data folder, and onto a full disk image. Expected: each refused with the reason; nothing changes.

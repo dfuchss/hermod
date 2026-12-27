@@ -15,6 +15,7 @@
     "allow-uninstall-desktop-entry",
     "allow-list-accounts",
     "allow-add-account",
+    "allow-check-account-login",
     "allow-list-dav-accounts",
     "allow-add-dav-account",
     "allow-discover-settings",

@@ -1,7 +1,7 @@
 //! The engine's way to the network: IMAP and POP3 sessions and SMTP submission for an account,
 //! and the contacts backend of a contacts account.
 
-use crate::config::{AccountConfig, DavAccountConfig, Incoming};
+use crate::config::{AccountConfig, DavAccountConfig, ImapServer, Incoming, PopServer};
 use crate::error::Error;
 use crate::operations::OutgoingMail;
 use hermod_core::AccountId;
@@ -17,6 +17,7 @@ use hermod_dav::{
 };
 use hermod_imap::{Credentials, ImapSession, TlsImapSession};
 use hermod_pop::{PopError, PopSession};
+use hermod_protocol::{LoginFailure, LoginServer};
 use std::future::Future;
 use std::sync::Arc;
 
@@ -108,6 +109,16 @@ pub trait Connector: Send + Sync + 'static {
         &self,
         account: &AccountConfig,
     ) -> impl Future<Output = Result<Self::Pop, Error>> + Send;
+
+    /// Logs in to `server` of the account with `password` (typed, not stored anywhere yet)
+    /// and out again; no password source is asked or told. A server the account does not
+    /// have counts as fine.
+    fn check_login(
+        &self,
+        account: &AccountConfig,
+        server: LoginServer,
+        password: &str,
+    ) -> impl Future<Output = Result<(), LoginFailure>> + Send;
 
     /// Submits `mail` through the account's SMTP server, its bytes unchanged.
     fn send_mail(
@@ -362,6 +373,63 @@ pub(crate) fn judge_pop_login<Session>(
     }
 }
 
+/// How long ending the session of a login that worked may take; it counts as working anyway.
+const LOGOUT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A logged-in session on the IMAP server.
+async fn log_in_imap(
+    server: &ImapServer,
+    password: String,
+) -> Result<TlsImapSession, hermod_imap::ImapError> {
+    let credentials = Credentials {
+        username: server.username.clone(),
+        password,
+    };
+    hermod_imap::connect(&server.address(), &credentials).await
+}
+
+/// A logged-in session on the POP3 server.
+async fn log_in_pop(server: &PopServer, password: String) -> Result<PopSession, PopError> {
+    let credentials = hermod_pop::Credentials {
+        username: server.username.clone(),
+        password,
+    };
+    let mut session = PopSession::connect(
+        &server.host,
+        server.port,
+        server.security(),
+        hermod_pop::DEFAULT_INACTIVITY_TIMEOUT,
+    )
+    .await?;
+    session.login(&credentials).await?;
+    Ok(session)
+}
+
+/// Logs in to the incoming server and out again: a POP3 server keeps the maildrop locked
+/// until it hears QUIT, which the first download would run into.
+async fn try_incoming(incoming: &Incoming, password: String) -> Result<(), Error> {
+    match incoming {
+        Incoming::Imap(server) => {
+            let session = log_in_imap(server, password).await?;
+            let _ = tokio::time::timeout(LOGOUT_LIMIT, session.logout()).await;
+        }
+        Incoming::Pop3(server) => {
+            let session = log_in_pop(server, password).await?;
+            let _ = tokio::time::timeout(LOGOUT_LIMIT, session.quit()).await;
+        }
+    }
+    Ok(())
+}
+
+/// The failed login to the incoming server.
+pub(crate) fn incoming_failure(error: &Error) -> LoginFailure {
+    LoginFailure {
+        server: LoginServer::Incoming,
+        refused: error.is_authentication_failure(),
+        reason: error.to_string(),
+    }
+}
+
 /// HTTPS only, unless the accounts file explicitly allows plain HTTP to this computer.
 fn dav_transport(account: &DavAccountConfig) -> Transport {
     if account.insecure_plain_loopback {
@@ -392,13 +460,10 @@ impl Connector for TlsConnector {
         let Incoming::Imap(imap) = &account.incoming else {
             return Err(Error::NotImapAccount(account.id.to_string()));
         };
-        let credentials = Credentials {
-            username: imap.username.clone(),
-            password: self.password(account).await?,
-        };
-        match hermod_imap::connect(&imap.address(), &credentials).await {
+        let password = self.password(account).await?;
+        match log_in_imap(imap, password.clone()).await {
             Err(error @ hermod_imap::ImapError::Login(_)) => {
-                self.passwords.rejected(&account.id, &credentials.password);
+                self.passwords.rejected(&account.id, &password);
                 Err(error.into())
             }
             result => Ok(result?),
@@ -409,27 +474,37 @@ impl Connector for TlsConnector {
         let server = account
             .pop3()
             .ok_or_else(|| Error::NotPopAccount(account.id.to_string()))?;
-        let credentials = hermod_pop::Credentials {
-            username: server.username.clone(),
-            password: self.password(account).await?,
-        };
-        let login = async {
-            let mut session = PopSession::connect(
-                &server.host,
-                server.port,
-                server.security(),
-                hermod_pop::DEFAULT_INACTIVITY_TIMEOUT,
-            )
-            .await?;
-            session.login(&credentials).await?;
-            Ok(session)
-        };
-        judge_pop_login(
-            self.passwords.as_ref(),
-            account,
-            &credentials.password,
-            login.await,
-        )
+        let password = self.password(account).await?;
+        let login = log_in_pop(server, password.clone()).await;
+        judge_pop_login(self.passwords.as_ref(), account, &password, login)
+    }
+
+    async fn check_login(
+        &self,
+        account: &AccountConfig,
+        server: LoginServer,
+        password: &str,
+    ) -> Result<(), LoginFailure> {
+        match (server, &account.smtp) {
+            (LoginServer::Incoming, _) => try_incoming(&account.incoming, password.to_owned())
+                .await
+                .map_err(|error| incoming_failure(&error)),
+            (LoginServer::Sending, None) => Ok(()),
+            (LoginServer::Sending, Some(smtp)) => {
+                let credentials = hermod_smtp::SmtpCredentials {
+                    username: smtp.username.clone(),
+                    password: password.to_owned(),
+                };
+                // Boxed: the SMTP session is large.
+                Box::pin(hermod_smtp::check_login(&smtp.address(), &credentials))
+                    .await
+                    .map_err(|error| LoginFailure {
+                        server,
+                        refused: error.refused_credentials(),
+                        reason: error.to_string(),
+                    })
+            }
+        }
     }
 
     async fn send_mail(&self, account: &AccountConfig, mail: &OutgoingMail) -> Result<(), Error> {
@@ -458,6 +533,9 @@ impl Connector for TlsConnector {
                 }
                 if error.may_have_been_sent() {
                     return Error::SendInterrupted(error.to_string());
+                }
+                if error.message_deferred() {
+                    return Error::MailDeferred(error.to_string());
                 }
                 Error::Smtp {
                     reason: error.to_string(),

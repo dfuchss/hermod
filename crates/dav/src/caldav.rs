@@ -81,8 +81,7 @@ impl CalDavBackend {
             Ok(response) => Ok(response.components.is_empty()
                 || response.components.contains(&CalendarComponent::VEvent)),
             Err(error) => match from_webdav(error) {
-                BackendError::Unauthorized => Err(BackendError::Unauthorized),
-                BackendError::Unavailable(reason) => Err(BackendError::Unavailable(reason)),
+                error if error == BackendError::Unauthorized || error.is_transient() => Err(error),
                 _ => Ok(true),
             },
         }

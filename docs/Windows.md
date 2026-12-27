@@ -16,7 +16,7 @@ Hermod updates itself from the releases (About Hermod) when it runs from that fi
 |---|---|
 | Accounts and preferences | `%APPDATA%\org.fuchss.hermod\accounts.toml` |
 | Mail store | `%APPDATA%\org.fuchss.hermod\` |
-| Passwords | the Credential Manager, service `org.fuchss.hermod` |
+| Passwords | the Credential Manager, service `org.fuchss.hermod.secrets`, one entry for all accounts |
 
 ## Desktop integration
 

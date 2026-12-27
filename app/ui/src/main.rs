@@ -82,6 +82,7 @@ mod storage;
 mod tauri;
 mod technical_text;
 mod toasts;
+mod today;
 mod tooltip;
 mod transfer;
 mod tree;
@@ -213,14 +214,15 @@ fn ListToolbar() -> impl IntoView {
 fn Welcome() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let transfers = expect_context::<transfer::Transfers>();
+    let intro = expect_context::<intro::Intro>();
     view! {
         <main class="welcome">
             <img src=sidebar::LOGO alt="Hermod" />
             <h1>"Welcome to Hermod"</h1>
             <p>
-                "Your mail, fast and calm. Add an IMAP account to start, or import the settings "
-                "of another Hermod: Hermod keeps a copy on this computer, so you can read and "
-                "search even when you are offline."
+                "Your mail, fast and calm. Add an IMAP or POP3 account to start, or import the "
+                "settings of another Hermod. Hermod keeps a copy of your mail on this computer, "
+                "so you can read and search even when you are offline."
             </p>
             <div class="welcome-actions">
                 <button class="primary" on:click=move |_| ui.adding_account().set(true)>
@@ -232,9 +234,13 @@ fn Welcome() -> impl IntoView {
                     "Import settings…"
                 </button>
             </div>
+            <button type="button" class="link-button welcome-tour" on:click=move |_| intro.start()>
+                "Take the intro tour"
+            </button>
             <p class="welcome-note">
                 <Icon icon=icondata::LuLock />
-                "Passwords go to your system keychain; remote images are never loaded."
+                "Passwords go to your system's password store; remote images stay blocked until "
+                "you allow them."
             </p>
         </main>
     }
@@ -281,6 +287,7 @@ fn App() -> impl IntoView {
     help::Help::provide();
     row_menu::RowMenus::provide();
     intro::Intro::provide();
+    today::Today::provide();
     connect(ui);
     shortcuts::handle(ui);
     tooltip::install();

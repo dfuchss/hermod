@@ -52,6 +52,24 @@ fn credentials_debug_hides_the_password() {
     assert!(!format!("{credentials:?}").contains("secret"));
 }
 
+/// Connects as `connection` says and sends one message.
+async fn deliver(
+    connection: &Connection,
+    envelope: &Envelope,
+    raw_message: &[u8],
+) -> Result<(), SmtpError> {
+    hand_over(log_in(connection).await?, envelope, raw_message).await
+}
+
+/// The local test server on `port` in the explicit plain mode.
+fn plain_server(port: u16) -> SmtpServer {
+    SmtpServer {
+        host: "127.0.0.1".to_owned(),
+        port,
+        security: Security::InsecurePlainLoopback,
+    }
+}
+
 /// What the in-process server received.
 #[derive(Debug, Default)]
 struct Received {
@@ -77,6 +95,8 @@ enum Script {
     Accept,
     /// Answers the end of the message with this reply.
     AnswerData(&'static [u8]),
+    /// Answers RCPT with this reply.
+    AnswerRcpt(&'static [u8]),
     /// Closes the connection before answering the end of the message.
     DropAfterData,
     /// Closes the connection instead of answering RCPT.
@@ -127,6 +147,9 @@ fn answer_command(
         Ok(Request::Rcpt { .. }) if matches!(script, Script::DropAtRcpt) => return Answer::Close,
         Ok(Request::Rcpt { .. }) if matches!(script, Script::StallAtRcpt) => return Answer::Stall,
         Ok(Request::Rcpt { to }) => {
+            if let Script::AnswerRcpt(reply) = script {
+                return Answer::Reply(reply);
+            }
             record.lock().unwrap().to.push(to.address.into_owned());
             b"250 ok\r\n"
         }
@@ -235,9 +258,38 @@ async fn failed_tls_handshake_is_permanent() {
     assert!(!SmtpError::NoRecipients.tls_failed());
 }
 
-/// A refused login (535) asks for the password again and keeps the mail, unlike other 5xx.
+/// Nobody listens: the mail waits for the next try, with or without TLS.
 #[tokio::test]
-async fn refused_login_is_not_a_permanent_failure() {
+async fn a_refused_connection_is_not_permanent() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let envelope = envelope("ada@example.org", &strings(&["bob@example.com"])).unwrap();
+    for encryption in [
+        Encryption::None,
+        Encryption::Implicit(ImplicitTls::new("127.0.0.1").unwrap()),
+    ] {
+        let connection = Connection {
+            encryption,
+            ..plain(port)
+        };
+
+        let error = deliver(&connection, &envelope, b"x").await.unwrap_err();
+
+        assert!(error.connection_refused(), "{error:?}");
+        assert!(!error.tls_failed());
+        assert!(!error.is_permanent());
+        assert!(!error.may_have_been_sent());
+    }
+}
+
+/// Starts a server on a free local port that refuses the login of one connection.
+async fn start_refusing_login() -> u16 {
+    start_answering_login(b"535 5.7.8 Authentication credentials invalid\r\n").await
+}
+
+/// Starts a server on a free local port that answers the login of one connection with `reply`.
+async fn start_answering_login(reply: &'static [u8]) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -250,13 +302,56 @@ async fn refused_login_is_not_a_permanent_failure() {
             let answer: &[u8] = if line.starts_with("EHLO") {
                 b"250-localhost\r\n250 AUTH PLAIN\r\n"
             } else if line.starts_with("AUTH") {
-                b"535 5.7.8 Authentication credentials invalid\r\n"
+                reply
             } else {
                 b"221 bye\r\n"
             };
             writer.write_all(answer).await.unwrap();
         }
     });
+    port
+}
+
+/// Checking the login sends no message, and a QUIT that is never answered does not fail it.
+#[tokio::test]
+async fn check_login_accepts_the_password_without_sending() {
+    let credentials = SmtpCredentials {
+        username: "ada".to_owned(),
+        password: "secret".to_owned(),
+    };
+    let (port, received) = start_server().await;
+    check_login(&plain_server(port), &credentials)
+        .await
+        .unwrap();
+    assert_eq!(received.lock().unwrap().from, "");
+
+    let (port, received, stalled) = start_stalling(Script::StallAtQuit).await;
+    let server = plain_server(port);
+    let (result, ()) = tokio::join!(check_login(&server, &credentials), async {
+        stalled.notified().await;
+        tokio::time::pause();
+    });
+    result.unwrap();
+    assert_eq!(received.lock().unwrap().from, "");
+}
+
+/// A refused password is the same error as when sending.
+#[tokio::test]
+async fn check_login_reports_a_refused_password() {
+    let credentials = SmtpCredentials {
+        username: "ada".to_owned(),
+        password: "wrong".to_owned(),
+    };
+    let server = plain_server(start_refusing_login().await);
+    let error = check_login(&server, &credentials).await.unwrap_err();
+    assert!(error.refused_credentials(), "{error:?}");
+    assert!(!error.is_permanent());
+}
+
+/// A refused login (535) asks for the password again and keeps the mail, unlike other 5xx.
+#[tokio::test]
+async fn refused_login_is_not_a_permanent_failure() {
+    let port = start_refusing_login().await;
     let connection = Connection {
         credentials: Some(Credentials::new("ada".to_owned(), "wrong".to_owned())),
         ..plain(port)
@@ -330,6 +425,36 @@ async fn a_failure_the_server_answered_or_before_data_was_not_sent() {
         .await
         .unwrap_err();
     assert!(!error.may_have_been_sent(), "{error:?}");
+    assert!(!error.is_permanent());
+}
+
+/// A 4xx answer to a recipient or to the message puts off only that message; one that ends the
+/// session (421) or refuses the login for now concerns every mail.
+#[tokio::test]
+async fn only_an_answer_about_the_message_defers_it_alone() {
+    let envelope = envelope("ada@example.org", &strings(&["bob@example.com"])).unwrap();
+    for (script, deferred) in [
+        (Script::AnswerRcpt(b"450 domain not found\r\n"), true),
+        (Script::AnswerData(b"451 try again later\r\n"), true),
+        (Script::AnswerRcpt(b"421 shutting down\r\n"), false),
+        (Script::AnswerRcpt(b"550 no such user\r\n"), false),
+        (Script::DropAtRcpt, false),
+        (Script::DropAfterData, false),
+    ] {
+        let (port, _) = start_scripted(script).await;
+        let error = deliver(&plain(port), &envelope, b"Subject: x\r\n\r\nx\r\n")
+            .await
+            .unwrap_err();
+        assert_eq!(error.message_deferred(), deferred, "{error:?}");
+        assert!(!(deferred && (error.is_permanent() || error.may_have_been_sent())));
+    }
+
+    let connection = Connection {
+        credentials: Some(Credentials::new("ada".to_owned(), "secret".to_owned())),
+        ..plain(start_answering_login(b"454 4.7.0 try again later\r\n").await)
+    };
+    let error = deliver(&connection, &envelope, b"x").await.unwrap_err();
+    assert!(!error.message_deferred(), "{error:?}");
     assert!(!error.is_permanent());
 }
 

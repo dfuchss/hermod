@@ -64,6 +64,8 @@ pub enum BackendError {
     Tls(String),
     /// The network or the server is down or slow; trying again later may succeed.
     Unavailable(String),
+    /// The server failed on this one request; others may work. Trying again later may succeed.
+    Failed(String),
     /// The server refused the request or answered something unusable.
     Server(String),
     /// The account's settings cannot work (e.g. a URL without TLS).
@@ -77,7 +79,7 @@ pub enum BackendError {
 impl BackendError {
     /// Whether retrying later may succeed.
     pub fn is_transient(&self) -> bool {
-        matches!(self, Self::Unavailable(_))
+        matches!(self, Self::Unavailable(_) | Self::Failed(_))
     }
 }
 
@@ -94,7 +96,9 @@ impl fmt::Display for BackendError {
             }
             Self::Tls(reason) => write!(formatter, "TLS: {reason}"),
             Self::Unavailable(reason) => write!(formatter, "server not reachable: {reason}"),
-            Self::Server(reason) => write!(formatter, "server error: {reason}"),
+            Self::Failed(reason) | Self::Server(reason) => {
+                write!(formatter, "server error: {reason}")
+            }
             Self::Configuration(reason) => formatter.write_str(reason),
             Self::Redirected { from, to } => write!(
                 formatter,

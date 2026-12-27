@@ -41,7 +41,7 @@ impl AppState {
     pub(crate) fn open(app: &AppHandle) -> Result<Self, hermod_engine::Error> {
         let paths = Paths::from_environment()?;
         // On failure every keyring lookup fails as well, which asks the user instead.
-        let _ = secrets::use_platform_keyring();
+        let _ = secrets::use_platform_keyring(Some(&paths.config_file));
         let config = Config::load(&paths.config_file)?;
         let passwords = session_passwords(app);
         let connector = TlsConnector::new(Arc::clone(&passwords) as _);

@@ -807,9 +807,12 @@ impl Organizing {
             });
         }
         let plan = organizer::plan(base.as_ref(), &new, &self.me);
-        let sequence =
-            organizer::sequence_after(base.as_ref(), plan.significant).max(self.least_sequence);
-        organizer::set_sequence(&mut new, sequence);
+        organizer::follow_sequence(
+            &mut new,
+            base.as_ref(),
+            plan.significant,
+            self.least_sequence,
+        );
         if server {
             // The server tells the attendees once it has the change; mail still waiting from
             // before is dropped, the server's message covers it. What they last heard of

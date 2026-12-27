@@ -275,7 +275,10 @@ pub struct MessageState {
     pub flags: Flags,
     pub uid_validity: Option<UidValidity>,
     /// The modseq the stored flags are known to be current at: the larger of the message's own
-    /// (after a change Hermod stored) and the mailbox's HIGHESTMODSEQ. None without CONDSTORE.
+    /// (after a change Hermod stored) and the mailbox's HIGHESTMODSEQ. The latter says nothing
+    /// about a message the last completed sync did not cover (its UID is at or past the UIDNEXT
+    /// recorded then: moved here or downloaded since), whose modseq on the server is higher.
+    /// None if neither is known, as without CONDSTORE.
     /// Meaningless for local (POP3) mail, whose Inbox keeps a poll cursor in that column (see
     /// [`SyncState::highest_modseq`]): only changes queued for an IMAP server read it.
     pub known_modseq: Option<ModSeq>,
@@ -823,6 +826,24 @@ impl Store {
         Ok(())
     }
 
+    /// Records the modseq a sync saw a message's stored flags at. Not while a flag change of the
+    /// message waits: it was made before the user saw those flags, so the server wins over it.
+    pub fn record_seen_modseq(
+        &self,
+        mailbox: MailboxId,
+        uid: Uid,
+        modseq: ModSeq,
+    ) -> Result<(), Error> {
+        self.connection
+            .prepare_cached(
+                "UPDATE messages SET modseq = ?3 WHERE mailbox_id = ?1 AND uid = ?2
+                 AND NOT EXISTS (SELECT 1 FROM operations
+                     WHERE target = 'message:' || messages.id AND kind = 'flags')",
+            )?
+            .execute(params![mailbox.0, uid.0, modseq.0])?;
+        Ok(())
+    }
+
     /// Lists a message in `mailbox` until the server did the move ([`Store::relocate_message`]), or again
     /// where it is (None) if the move failed.
     pub fn set_pending_mailbox(
@@ -892,7 +913,8 @@ impl Store {
         let location = self.message_location(message)?;
         let (flags, uid_validity, known_modseq, pending_mailbox) = self.connection.query_row(
             "SELECT flags, uidvalidity,
-                    nullif(max(coalesce(modseq, 0), coalesce(highestmodseq, 0)), 0),
+                    nullif(max(coalesce(modseq, 0),
+                        CASE WHEN uid >= uidnext THEN 0 ELSE coalesce(highestmodseq, 0) END), 0),
                     pending_mailbox_id
              FROM messages JOIN mailboxes ON mailboxes.id = messages.mailbox_id
              WHERE messages.id = ?1",

@@ -1,6 +1,6 @@
 //! What a mailbox sync has to apply to the store, computed from server answers and the store.
 
-use hermod_core::{Flags, Uid};
+use hermod_core::{Flags, ModSeq, Uid};
 use hermod_imap::MessageFlags;
 use hermod_protocol::SyncCounts;
 use std::collections::{BTreeMap, HashMap};
@@ -13,6 +13,8 @@ pub(crate) struct MailboxChanges {
     pub(crate) new: BTreeMap<Uid, Flags>,
     /// Stored messages whose flags differ on the server.
     pub(crate) flag_updates: Vec<(Uid, Flags)>,
+    /// The modseqs the server reported for stored messages, with the flags they have now.
+    pub(crate) modseqs: Vec<(Uid, ModSeq)>,
     /// Stored messages the server expunged.
     pub(crate) removed: Vec<Uid>,
 }
@@ -20,9 +22,9 @@ pub(crate) struct MailboxChanges {
 impl MailboxChanges {
     /// From the complete UID and flag list of the server.
     pub(crate) fn from_full_list(server: Vec<MessageFlags>, local: &HashMap<Uid, Flags>) -> Self {
-        let server: HashMap<Uid, Flags> = server
+        let server: HashMap<Uid, MessageFlags> = server
             .into_iter()
-            .map(|message| (message.uid, message.flags))
+            .map(|message| (message.uid, message))
             .collect();
         let mut removed: Vec<Uid> = local
             .keys()
@@ -34,8 +36,8 @@ impl MailboxChanges {
             removed,
             ..Self::default()
         };
-        for (uid, flags) in server {
-            changes.record(uid, flags, local);
+        for message in server.into_values() {
+            changes.record(message, local);
         }
         changes.flag_updates.sort_unstable_by_key(|(uid, _)| *uid);
         changes
@@ -48,7 +50,13 @@ impl MailboxChanges {
         vanished: &[RangeInclusive<Uid>],
         local: &HashMap<Uid, Flags>,
     ) -> Self {
-        let is_vanished = |uid: &Uid| vanished.iter().any(|range| range.contains(uid));
+        let vanished = merged(vanished);
+        let is_vanished = |uid: &Uid| {
+            let after = vanished.partition_point(|range| range.start() <= uid);
+            after
+                .checked_sub(1)
+                .is_some_and(|index| vanished[index].contains(uid))
+        };
         let mut removed: Vec<Uid> = local
             .keys()
             .filter(|uid| is_vanished(uid))
@@ -61,7 +69,7 @@ impl MailboxChanges {
         };
         for message in changed_messages {
             if !is_vanished(&message.uid) {
-                changes.record(message.uid, message.flags, local);
+                changes.record(message, local);
             }
         }
         changes.flag_updates.sort_unstable_by_key(|(uid, _)| *uid);
@@ -82,15 +90,36 @@ impl MailboxChanges {
         }
     }
 
-    fn record(&mut self, uid: Uid, flags: Flags, local: &HashMap<Uid, Flags>) {
-        match local.get(&uid) {
-            None => {
-                self.new.insert(uid, flags);
-            }
-            Some(stored) if *stored != flags => self.flag_updates.push((uid, flags)),
-            Some(_) => {}
+    fn record(&mut self, message: MessageFlags, local: &HashMap<Uid, Flags>) {
+        let MessageFlags { uid, flags, modseq } = message;
+        let Some(stored) = local.get(&uid) else {
+            self.new.insert(uid, flags);
+            return;
+        };
+        self.modseqs.extend(modseq.map(|modseq| (uid, modseq)));
+        if *stored != flags {
+            self.flag_updates.push((uid, flags));
         }
     }
+}
+
+/// The ranges in ascending order, overlapping and adjacent ones as one, so that a binary search
+/// finds the only one that may hold a UID.
+fn merged(ranges: &[RangeInclusive<Uid>]) -> Vec<RangeInclusive<Uid>> {
+    let mut sorted: Vec<(Uid, Uid)> = ranges
+        .iter()
+        .filter(|range| !range.is_empty())
+        .map(|range| (*range.start(), *range.end()))
+        .collect();
+    sorted.sort_unstable();
+    let mut merged: Vec<(Uid, Uid)> = Vec::new();
+    for (start, end) in sorted {
+        match merged.last_mut() {
+            Some((_, last)) if start.0 <= last.0.saturating_add(1) => *last = end.max(*last),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged.into_iter().map(|(start, end)| start..=end).collect()
 }
 
 fn count(length: usize) -> u32 {
@@ -152,6 +181,47 @@ mod tests {
                 reset: false
             }
         );
+    }
+
+    #[test]
+    fn vanished_ranges_merge_in_order() {
+        let ranges = [
+            // Unsorted, one inside another, overlapping, adjacent, empty and at the end.
+            Uid(40)..=Uid(50),
+            Uid(1)..=Uid(9),
+            Uid(3)..=Uid(4),
+            Uid(8)..=Uid(12),
+            Uid(13)..=Uid(13),
+            Uid(15)..=Uid(15),
+            Uid(30)..=Uid(20),
+            Uid(u32::MAX)..=Uid(u32::MAX),
+            Uid(u32::MAX - 1)..=Uid(u32::MAX),
+        ];
+        assert_eq!(
+            merged(&ranges),
+            [
+                Uid(1)..=Uid(13),
+                Uid(15)..=Uid(15),
+                Uid(40)..=Uid(50),
+                Uid(u32::MAX - 1)..=Uid(u32::MAX),
+            ]
+        );
+        assert_eq!(merged(&[]), []);
+    }
+
+    #[test]
+    fn delta_finds_vanished_uids_in_unsorted_overlapping_and_adjacent_ranges() {
+        let local: HashMap<Uid, Flags> = (1..=20).map(|uid| (Uid(uid), flags(&[]))).collect();
+        let vanished = [
+            Uid(15)..=Uid(16),
+            Uid(2)..=Uid(6),
+            Uid(3)..=Uid(4),
+            Uid(7)..=Uid(8),
+            Uid(20)..=Uid(90),
+        ];
+        let changes = MailboxChanges::from_delta(Vec::new(), &vanished, &local);
+        let removed: Vec<u32> = changes.removed.iter().map(|uid| uid.0).collect();
+        assert_eq!(removed, [2, 3, 4, 5, 6, 7, 8, 15, 16, 20]);
     }
 
     #[test]

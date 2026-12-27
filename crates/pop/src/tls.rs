@@ -18,10 +18,10 @@ use tokio_rustls::rustls::pki_types::ServerName;
 const KEEPALIVE_TIME: Duration = Duration::from_mins(1);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
-/// Opens a TCP connection to `address` (e.g. `(host, port)`) with TCP keepalive on, failing
-/// after `limit`.
+/// Opens a TCP connection to `address` (e.g. `(host, port)`; see `hermod_core::tcp`) with TCP
+/// keepalive on, failing after `limit`.
 pub(crate) async fn connect_tcp(address: impl ToSocketAddrs, limit: Duration) -> Result<TcpStream> {
-    let tcp = timeout(limit, TcpStream::connect(address))
+    let tcp = timeout(limit, hermod_core::tcp::connect(address))
         .await
         .map_err(|_| PopError::Timeout(limit))??;
     let keepalive = TcpKeepalive::new()

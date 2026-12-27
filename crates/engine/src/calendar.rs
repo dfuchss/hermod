@@ -18,6 +18,7 @@ use hermod_protocol::{DavCollectionKind, EngineEvent, ItemCounts, unix_now};
 use hermod_store::{
     CollectionKind, EventChanges, ListedCollection, NewEvent, Store, StoredCalendar, StoredEvent,
 };
+use std::collections::HashSet;
 
 /// A calendar backend and the calendars with events it found.
 pub(crate) struct DiscoveredCalendars<Backend> {
@@ -188,12 +189,11 @@ impl Collection for CalendarItems {
         Ok(SyncState {
             token: store.calendar(self.id)?.sync_token,
             stored: store.event_versions(self.id)?,
-            dirty: dav_queue::dirty_remote_ids(
-                store,
-                &self.account,
-                CollectionRef::Calendar(self.id),
-            )?,
         })
+    }
+
+    fn dirty(&self, store: &Store) -> Result<HashSet<String>, Error> {
+        dav_queue::dirty_remote_ids(store, &self.account, CollectionRef::Calendar(self.id))
     }
 
     fn store_changes(

@@ -284,3 +284,24 @@ test('beside the reader, the control by the title sorts and filters the list', a
   await onlyUnread.click();
   await expect(filterHint(page)).toHaveCount(0);
 });
+
+test('Undo of a flag set on several messages leaves those that had it before', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  const rows = await listed(page);
+  const at = rows.findIndex((row, index) => !row.flagged && rows[index + 1]?.flagged === false);
+  const [had, changed] = [rowOf(page, rows[at].id), rowOf(page, rows[at + 1].id)];
+  const flagged = (message) => message.locator('.flag-toggle.on');
+  await had.locator('.flag-toggle').click();
+  await expect(flagged(had)).toHaveCount(1);
+
+  await textCell(had).click();
+  await page.keyboard.press('Shift+J');
+  await expect(messageList(page).locator('.message-row[aria-selected="true"]')).toHaveCount(2);
+  await page.keyboard.press('s');
+  await expect(page.getByText('Flagged 2 messages')).toBeVisible();
+  await expect(flagged(changed)).toHaveCount(1);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(flagged(changed)).toHaveCount(0);
+  await expect(flagged(had)).toHaveCount(1);
+});

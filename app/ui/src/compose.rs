@@ -27,7 +27,7 @@ use wasm_bindgen_futures::JsFuture;
 
 /// Waits this long after the last edit before the draft is saved.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(2500);
-/// How often a save or send waits for the save that runs.
+/// How often a save, send or close looks whether what it waits for is over.
 const SAVE_POLL_MILLISECONDS: u32 = 50;
 
 /// Whether this page is a compose window (and not the main window).
@@ -71,12 +71,15 @@ pub(crate) async fn listen(ui: Ui) -> Result<(), String> {
 }
 
 /// When a compose window saves: after a quiet spell, and on close. Counts edits; a save takes
-/// the count it saved, so edits made while it runs are saved by the next one.
+/// the count it saved, so edits made while it runs are saved by the next one. While a send, a
+/// discard or the closing of the window holds it, edits still count but nothing saves: a save
+/// would bring back the draft of sent or discarded mail.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Autosave {
     edits: u64,
     saved: u64,
     saving: Option<u64>,
+    held: bool,
 }
 
 impl Autosave {
@@ -99,9 +102,29 @@ impl Autosave {
         self.saving.is_some()
     }
 
-    /// Starts a save of what is there now; None if it is saved already or a save runs.
+    /// Whether something waits for a save that may run.
+    pub(crate) fn is_due(&self) -> bool {
+        self.is_dirty() && !self.held
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.held
+    }
+
+    /// Keeps saves from starting; false if they are held already (by another send, say).
+    pub(crate) fn hold(&mut self) -> bool {
+        !std::mem::replace(&mut self.held, true)
+    }
+
+    /// What held the saves failed: they go on.
+    pub(crate) fn release(&mut self) {
+        self.held = false;
+    }
+
+    /// Starts a save of what is there now; None if it is saved already, a save runs or saves
+    /// are held.
     pub(crate) fn start(&mut self) -> Option<u64> {
-        if !self.is_dirty() || self.is_saving() {
+        if !self.is_due() || self.is_saving() {
             return None;
         }
         self.saving = Some(self.edits);
@@ -323,9 +346,22 @@ pub(crate) fn ComposeApp() -> impl IntoView {
     }
 }
 
+/// Waits until `condition` no longer holds.
+async fn wait_while(condition: impl Fn() -> bool) {
+    while condition() {
+        TimeoutFuture::new(SAVE_POLL_MILLISECONDS).await;
+    }
+}
+
 async fn close_window() {
     // A window that does not close stays usable.
     let _ = compose_api::close_compose(true).await;
+}
+
+/// Tells the backend that the window stays open after all: the next close comes to the page
+/// again, and an app that waited for the window to quit goes on.
+async fn keep_window_open() {
+    let _ = compose_api::close_compose(false).await;
 }
 
 /// In-Reply-To, References, the original and the refused mail a draft edits.
@@ -353,10 +389,12 @@ struct Form {
     protection: Protection,
     /// The saved draft; None until the first save.
     saved: RwSignal<Option<i64>>,
-    autosave: StoredValue<Autosave>,
+    /// Held while the message is sent or discarded or the window closes, and from then on once
+    /// that worked: nothing saves any more.
+    autosave: RwSignal<Autosave>,
     status: RwSignal<SaveStatus>,
-    /// Sent, discarded or closed: nothing saves any more.
-    finished: StoredValue<bool>,
+    /// How many picks of files are still being read: they are not in `attachments` yet.
+    reading: RwSignal<u32>,
     signature: ComposeSignature,
 }
 
@@ -380,13 +418,13 @@ impl Form {
             )),
             protection,
             saved: RwSignal::new(draft.draft),
-            autosave: StoredValue::new(Autosave::default()),
+            autosave: RwSignal::new(Autosave::default()),
             status: RwSignal::new(if draft.draft.is_some() {
                 SaveStatus::Saved(None)
             } else {
                 SaveStatus::Unsaved
             }),
-            finished: StoredValue::new(false),
+            reading: RwSignal::new(0),
             signature,
         }
     }
@@ -450,64 +488,70 @@ impl Form {
 
     /// Counts an edit; the draft saves once typing pauses.
     fn edited(self) {
-        if self.finished.get_value() {
-            return;
-        }
-        let ticket = self
-            .autosave
-            .try_update_value(Autosave::edit)
-            .unwrap_or_default();
+        let ticket = self.autosave.try_update(Autosave::edit).unwrap_or_default();
         self.status.set(SaveStatus::Unsaved);
         set_timeout(
             move || {
                 if self
                     .autosave
-                    .with_value(|autosave| autosave.is_quiet(ticket))
+                    .with_untracked(|autosave| autosave.is_quiet(ticket))
                 {
-                    leptos::task::spawn_local(async move {
-                        // Shown by the indicator.
-                        let _ = self.save().await;
-                    });
+                    self.save_soon();
                 }
             },
             AUTOSAVE_DELAY,
         );
     }
 
-    async fn wait_for_save(self) {
-        while self.autosave.with_value(Autosave::is_saving) {
-            TimeoutFuture::new(SAVE_POLL_MILLISECONDS).await;
-        }
+    /// Saves the edits not saved yet; the indicator shows how it went.
+    fn save_soon(self) {
+        leptos::task::spawn_local(async move {
+            let _ = self.save().await;
+        });
     }
 
-    /// Saves the edits not saved yet (after the save that runs). An empty new message is not
-    /// kept.
+    async fn wait_for_save(self) {
+        wait_while(move || self.autosave.with_untracked(Autosave::is_saving)).await;
+    }
+
+    /// Takes the draft for a send, a discard or closing the window: nothing saves until
+    /// [`Self::release`]. False if one of them has it already.
+    fn hold(self) -> bool {
+        self.autosave.try_update(Autosave::hold) == Some(true)
+    }
+
+    /// The send, discard or closing failed: the draft is the user's again, and what is not
+    /// saved yet saves now.
+    fn release(self) {
+        self.autosave.update(Autosave::release);
+        self.save_soon();
+    }
+
+    /// Saves the edits not saved yet (after the save that runs), unless the draft is held. An
+    /// empty new message is not kept.
     async fn save(self) -> Result<(), String> {
         self.wait_for_save().await;
-        if self.finished.get_value() {
-            return Ok(());
-        }
         let worth_keeping = self.saved.get_untracked().is_some() || self.has_content();
         if self
             .autosave
-            .try_update_value(Autosave::start)
+            .try_update(Autosave::start)
             .flatten()
             .is_none()
         {
             return Ok(());
         }
         if !worth_keeping || self.account.with_untracked(String::is_empty) {
-            self.autosave.update_value(|autosave| autosave.finish(true));
+            self.autosave.update(|autosave| autosave.finish(true));
             return Ok(());
         }
         self.status.set(SaveStatus::Saving);
         let result = compose_api::save_draft(&self.draft()).await;
         self.autosave
-            .update_value(|autosave| autosave.finish(result.is_ok()));
+            .update(|autosave| autosave.finish(result.is_ok()));
         match result {
             Ok(saved) => {
                 self.saved.set(Some(saved.draft));
-                if !self.autosave.with_value(Autosave::is_dirty) {
+                if !self.autosave.with_untracked(Autosave::is_dirty) {
                     self.status.set(SaveStatus::Saved(Some(saved.encrypted)));
                 }
                 Ok(())
@@ -519,47 +563,73 @@ impl Form {
         }
     }
 
-    /// Saves, then closes the window; if the draft cannot be saved, the window stays open
-    /// and says why.
+    /// Saves, then closes the window; if the draft cannot be saved, the window stays open and
+    /// says why (and this returns false). While the message is sent or discarded, that decides:
+    /// it closes the window itself, and if it fails, the window stays open and says why.
     async fn close(self) -> bool {
-        if self.save().await.is_err() {
-            // The next close comes here again.
-            let _ = compose_api::close_compose(false).await;
-            return false;
+        loop {
+            // The files being read belong to the draft too.
+            wait_while(move || self.reading.get_untracked() > 0).await;
+            if !self.autosave.with_untracked(Autosave::is_due) {
+                break;
+            }
+            if self.save().await.is_err() {
+                keep_window_open().await;
+                return false;
+            }
         }
-        self.finished.set_value(true);
-        close_window().await;
+        if self.hold() {
+            self.leave().await;
+        } else {
+            wait_while(move || self.autosave.with_untracked(Autosave::is_held)).await;
+            keep_window_open().await;
+        }
         true
+    }
+
+    /// Closes the window once the draft is held; one that does not close stays usable.
+    async fn leave(self) {
+        if compose_api::close_compose(true).await.is_err() {
+            self.release();
+        }
     }
 
     /// Sends the message; the window closes once it is queued.
     async fn send(self) -> Result<(), String> {
-        self.finished.set_value(true);
-        self.wait_for_save().await;
-        match compose_api::send_compose(&self.draft()).await {
-            Ok(_) => {
-                close_window().await;
-                Ok(())
-            }
-            Err(message) => {
-                self.finished.set_value(false);
-                Err(message)
-            }
+        if !self.hold() {
+            return Ok(());
         }
-    }
-
-    /// Deletes the saved draft and closes the window.
-    async fn discard(self) -> Result<(), String> {
-        self.finished.set_value(true);
         self.wait_for_save().await;
-        if let Some(id) = self.saved.get_untracked()
-            && let Err(message) = compose_api::discard_draft(id).await
-        {
-            self.finished.set_value(false);
+        if let Err(message) = compose_api::send_compose(&self.draft()).await {
+            self.release();
             return Err(message);
         }
         close_window().await;
         Ok(())
+    }
+
+    /// Deletes the saved draft and closes the window.
+    async fn discard(self) -> Result<(), String> {
+        if !self.hold() {
+            return Ok(());
+        }
+        self.wait_for_save().await;
+        if let Some(id) = self.saved.get_untracked()
+            && let Err(message) = compose_api::discard_draft(id).await
+        {
+            self.release();
+            return Err(message);
+        }
+        close_window().await;
+        Ok(())
+    }
+
+    /// Why the message cannot be sent as it is, if it cannot.
+    fn blocked(self) -> Option<&'static str> {
+        if self.reading.get() > 0 {
+            return Some("Reading the attached files…");
+        }
+        self.protection.blocked()
     }
 }
 
@@ -620,6 +690,8 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
     });
     let error = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
+    // Nothing typed while the message goes could go along: the whole form waits.
+    let held = Memo::new(move |_| form.autosave.with(Autosave::is_held));
     let confirming = RwSignal::new(false);
     let close_failed = RwSignal::new(false);
     Effect::new(move |previous: Option<u32>| {
@@ -635,18 +707,25 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
     let no_subject = NoSubject::new();
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();
-        if busy.get_untracked() || protection.blocked().is_some() {
+        if busy.get_untracked() || held.get_untracked() || form.blocked().is_some() {
             return;
         }
         if no_subject.stops(&form, subject_ref) {
             return;
         }
         busy.set(true);
+        let focused = focused_element();
         leptos::task::spawn_local(async move {
-            if let Err(message) = form.send().await {
-                error.set(Some(message));
-            }
+            let sent = form.send().await;
             busy.set(false);
+            if let Err(message) = sent {
+                error.set(Some(message));
+                // The inert form lost the focus; it takes it back once it is usable again.
+                leptos::task::tick().await;
+                if let Some(element) = focused {
+                    let _ = element.focus();
+                }
+            }
         });
     };
     let has_bcc = Signal::derive(move || !form.bcc.get().trim().is_empty());
@@ -655,7 +734,8 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
     let show_bcc = RwSignal::new(!draft.bcc.is_empty());
     let monospace = RwSignal::new(false);
     view! {
-        <form class="compose compose-window" node_ref=form_ref on:submit=submit on:keydown=keep_enter_from_sending>
+        <form class="compose compose-window" node_ref=form_ref inert=move || held.get()
+            on:submit=submit on:keydown=keep_enter_from_sending>
             <ComposeHeader form />
             <div class="compose-field">
                 <span class="compose-label" id="compose-from-label">"From"</span>
@@ -730,7 +810,7 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
             </Show>
             <div class="compose-footer">
                 <div class="compose-tools" role="group" aria-label="Attachments and format">
-                    <AttachButton attachments=form.attachments error />
+                    <AttachButton form error />
                     <button
                         type="button"
                         class="icon-button"
@@ -756,7 +836,7 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
                 <span class="toolbar-divider"></span>
                 <ProtectionToggles protection />
                 <div class="compose-send">
-                    {move || protection.blocked().map(|reason| view! { <span class="send-hint">{reason}</span> })}
+                    {move || form.blocked().map(|reason| view! { <span class="send-hint">{reason}</span> })}
                     <button
                         type="button"
                         class="icon-button discard-button"
@@ -777,7 +857,7 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
                         class="primary"
                         aria-keyshortcuts="Meta+Enter Control+Enter"
                         data-tooltip=format!("Send  {}", crate::keys::label("Mod+Enter"))
-                        disabled=move || busy.get() || protection.blocked().is_some()
+                        disabled=move || busy.get() || form.blocked().is_some()
                             || account.with(String::is_empty)
                     >
                         <Icon icon=icondata::LuSend />
@@ -787,6 +867,15 @@ fn ComposeForm(mut draft: ComposeDraft, close_requests: RwSignal<u32>) -> impl I
             </div>
         </form>
     }
+}
+
+/// The element that has the focus.
+fn focused_element() -> Option<web_sys::HtmlElement> {
+    web_sys::window()?
+        .document()?
+        .active_element()?
+        .dyn_into()
+        .ok()
 }
 
 /// Enter in a one-line field (To, Subject) must not submit the form: that would send the
@@ -884,7 +973,7 @@ fn watch_edits(form: &Form) {
         protection.sign.track();
         protection.encrypt.track();
         let touched = form.saved.get_untracked().is_some()
-            || form.autosave.with_value(|autosave| autosave.edits > 0);
+            || form.autosave.with_untracked(|autosave| autosave.edits > 0);
         if previous.is_some() && touched {
             form.edited();
         }
@@ -901,13 +990,12 @@ fn handle_keys(
 ) {
     let form = *form;
     let keys = window_event_listener(leptos::ev::keydown, move |event| {
-        if event.default_prevented() {
+        // An input method's keys are its own: Escape drops its candidate, not the window.
+        if event.default_prevented() || crate::keys::is_composing(&event) {
             return;
         }
         match event.key().as_str() {
-            "Enter"
-                if (event.meta_key() || event.ctrl_key()) && !crate::keys::is_composing(&event) =>
-            {
+            "Enter" if event.meta_key() || event.ctrl_key() => {
                 event.prevent_default();
                 if let Some(element) = form_ref.get_untracked() {
                     let _ = element.request_submit();
@@ -999,8 +1087,9 @@ fn SaveFailure(form: Form, close_failed: RwSignal<bool>) -> impl IntoView {
                 <span class="compose-banner-text">{format!("The draft was not saved: {message}")}</span>
                 <Show when=move || close_failed.get()>
                     <button type="button" class="ghost danger-text" on:click=move |_| {
-                        form.finished.set_value(true);
-                        leptos::task::spawn_local(close_window());
+                        if form.hold() {
+                            leptos::task::spawn_local(form.leave());
+                        }
                     }>
                         "Close without saving"
                     </button>
@@ -1082,22 +1171,22 @@ fn UnencryptedAnswerWarning(form: Form) -> impl IntoView {
     }
 }
 
-/// The paperclip button with its hidden file input.
+/// The paperclip button with its hidden file input. Sending waits until the files are read.
 #[component]
-fn AttachButton(
-    attachments: RwSignal<Vec<DraftAttachment>>,
-    error: RwSignal<Option<String>>,
-) -> impl IntoView {
+fn AttachButton(form: Form, error: RwSignal<Option<String>>) -> impl IntoView {
     let file_input = NodeRef::<html::Input>::new();
     let on_files = move |event: leptos::ev::Event| {
         let input: web_sys::HtmlInputElement = event_target(&event);
+        let picked = picked_files(&input);
+        // The same file can be picked again, also while this one is read.
+        input.set_value("");
+        form.reading.update(|picks| *picks += 1);
         leptos::task::spawn_local(async move {
-            match read_files(&input).await {
-                Ok(files) => attachments.update(|attached| attached.extend(files)),
+            match read_files(picked).await {
+                Ok(files) => form.attachments.update(|attached| attached.extend(files)),
                 Err(message) => error.set(Some(message)),
             }
-            // The same file can be picked again.
-            input.set_value("");
+            form.reading.update(|picks| *picks -= 1);
         });
     };
     view! {
@@ -1156,16 +1245,18 @@ fn AttachmentList(attachments: RwSignal<Vec<DraftAttachment>>) -> impl IntoView 
     }
 }
 
-/// The picked files with their contents.
-async fn read_files(input: &web_sys::HtmlInputElement) -> Result<Vec<DraftAttachment>, String> {
-    let Some(files) = input.files() else {
-        return Ok(Vec::new());
-    };
-    let mut attachments = Vec::new();
-    for index in 0..files.length() {
-        let Some(file) = files.get(index) else {
-            continue;
-        };
+fn picked_files(input: &web_sys::HtmlInputElement) -> Vec<web_sys::File> {
+    input.files().map_or_default(|files| {
+        (0..files.length())
+            .filter_map(|index| files.get(index))
+            .collect()
+    })
+}
+
+/// The files with their contents.
+async fn read_files(files: Vec<web_sys::File>) -> Result<Vec<DraftAttachment>, String> {
+    let mut attachments = Vec::with_capacity(files.len());
+    for file in files {
         let buffer = JsFuture::from(file.array_buffer())
             .await
             .map_err(|failure| format!("reading {} failed: {failure:?}", file.name()))?;
@@ -1221,7 +1312,39 @@ mod tests {
         assert_eq!(autosave.start(), Some(1), "tried again");
     }
 
-    /// Discard asks before anything typed or saved is lost; an empty new message just goes.
+    /// Edits made while the message is sent count, but save only once the send failed: a save
+    /// meanwhile would bring back the draft of sent mail.
+    #[test]
+    fn nothing_saves_while_the_message_is_sent() {
+        let mut autosave = Autosave::default();
+        autosave.edit();
+        assert!(autosave.is_due());
+        assert!(autosave.hold());
+        assert!(!autosave.hold(), "one send, discard or close at a time");
+        let during = autosave.edit();
+        assert!(autosave.is_quiet(during));
+        assert!(autosave.is_dirty() && !autosave.is_due());
+        assert_eq!(autosave.start(), None, "the send is under way");
+
+        autosave.release();
+        assert!(!autosave.is_held() && autosave.is_due());
+        assert_eq!(autosave.start(), Some(2), "the edits during the send too");
+        autosave.finish(true);
+        assert!(!autosave.is_due());
+    }
+
+    /// The save that ran when the send started still counts what it saved.
+    #[test]
+    fn a_running_save_ends_while_the_message_is_sent() {
+        let mut autosave = Autosave::default();
+        autosave.edit();
+        assert_eq!(autosave.start(), Some(1));
+        assert!(autosave.hold());
+        assert!(autosave.is_saving());
+        autosave.finish(true);
+        assert!(!autosave.is_saving() && !autosave.is_dirty());
+    }
+
     #[test]
     fn the_unencrypted_answer_warning_names_the_attachments_it_carries() {
         assert!(unencrypted_answer_warning(true).contains("attachments"));
@@ -1241,6 +1364,7 @@ mod tests {
         assert!(!asks_for_subject("Figures", false));
     }
 
+    /// Discard asks before anything typed or saved is lost; an empty new message just goes.
     #[test]
     fn discard_asks_when_something_would_be_lost() {
         assert!(discard_asks(Some(4), false));

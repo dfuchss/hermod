@@ -103,6 +103,10 @@ pub enum Error {
     UnencryptedNotChosen(String),
     #[error("sending failed: {reason}")]
     Smtp { reason: String, permanent: bool },
+    /// The SMTP server put this one message off (a 4xx answer to its sender, a recipient or the
+    /// message itself): it was not taken and is sent again later; other mail may go meanwhile.
+    #[error("sending failed: {0}")]
+    MailDeferred(String),
     /// The connection broke after the message was handed to the SMTP server: it may have been
     /// sent, so it is never sent again unasked.
     #[error("{0}; send it again only if the recipients did not get it")]
@@ -241,7 +245,8 @@ impl Error {
             Self::Pop(error) => error.is_transient(),
             Self::Backend(error) => error.is_transient(),
             Self::Smtp { permanent, .. } => !permanent,
-            Self::Store(_)
+            Self::MailDeferred(_)
+            | Self::Store(_)
             | Self::StoreTask(_)
             | Self::Keyring(_)
             | Self::Password { .. }

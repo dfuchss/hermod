@@ -6,7 +6,7 @@
 //! opaque strings.
 
 use crate::client::{Anonymous, Credentials, DavHttpClient, Transport, checked_url, http_client};
-use crate::error::{from_principal, from_request, from_status, from_webdav};
+use crate::error::{from_change_status, from_principal, from_request, from_status, from_webdav};
 use crate::wellknown;
 use hermod_core::collections::{
     BackendError, ChangeSet, Changes, CollectionBackend, ItemVersion, RemoteItem,
@@ -439,7 +439,7 @@ impl<K: Kind> DavBackend<K> {
             Ok(response) => response,
             Err(error) => {
                 return match from_webdav(error) {
-                    error @ (BackendError::Unauthorized | BackendError::Unavailable(_)) => {
+                    error if error == BackendError::Unauthorized || error.is_transient() => {
                         Err(error)
                     }
                     _ => Ok(Vec::new()),
@@ -684,7 +684,7 @@ fn resource_name(name: &str, fallback: &str) -> String {
 
 impl<K: Kind> DavBackend<K> {
     /// Sends a guarded PUT; returns the new `ETag` if the server sent one. A refusal counts
-    /// by its status where that says enough (412 a conflict, 5xx try again later): `libdav`
+    /// by its status where that says enough (412 a conflict, 5xx a failure): `libdav`
     /// takes the first element of any error body for a failed DAV precondition, and
     /// sabre/dav (Nextcloud) puts its `exception` element there for every error.
     async fn put<R>(&self, request: R) -> Result<Option<String>, BackendError>
@@ -699,8 +699,10 @@ impl<K: Kind> DavBackend<K> {
             .map_err(|error| from_webdav(WebDavError::Request(error)))?;
         match request.parse_response(&head, &body) {
             Ok(response) => Ok(response.etag),
-            Err(error) => match from_status(head.status) {
-                BackendError::Server(_) if !is_sabre_exception(&error) => {
+            Err(error) => match from_change_status(head.status) {
+                BackendError::Server(_)
+                    if !head.status.is_server_error() && !is_sabre_exception(&error) =>
+                {
                     Err(from_webdav(WebDavError::<Infallible>::from(error)))
                 }
                 by_status => Err(by_status),
@@ -811,7 +813,7 @@ impl<K: Kind> CollectionBackend for DavBackend<K> {
         let request = Delete::new(&item.id).with_etag(&item.version);
         match timed(self.client.request(request)).await? {
             Ok(_) => Ok(()),
-            Err(WebDavError::BadStatusCode(status)) => Err(from_status(status)),
+            Err(WebDavError::BadStatusCode(status)) => Err(from_change_status(status)),
             Err(error) => Err(from_webdav(error)),
         }
     }

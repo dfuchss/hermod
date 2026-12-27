@@ -18,7 +18,9 @@
 )]
 
 use crate::config::{AccountConfig, DavAccountConfig};
-use crate::connector::{CheckedLogin, Connector, PasswordSource, checked_dav_backend};
+use crate::connector::{
+    CheckedLogin, Connector, PasswordSource, checked_dav_backend, incoming_failure,
+};
 use crate::error::Error;
 pub use crate::fake_pop::{FakePopServer, FakePopSession, Stall};
 use crate::operations::OutgoingMail;
@@ -29,7 +31,7 @@ use hermod_imap::{
     KnownMailboxState, MailboxInfo, MailboxStatus, MessageFlags, MessageSize, ModSeq, RawMessage,
     SearchKey, ServerCapabilities, SpecialUse, StoreOutcome, Uid, UidSet, UidValidity,
 };
-use hermod_protocol::unix_now;
+use hermod_protocol::{LoginFailure, LoginServer, unix_now};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -84,6 +86,8 @@ struct ServerState {
     expunge_commands: usize,
     reachable: Reachable,
     reject_mail: bool,
+    /// Mail to this recipient is put off ([`FakeServer::defer_mail_to`]).
+    deferred_recipient: Option<String>,
     /// What happens after the next message is taken.
     next_mail: NextMail,
     refuse_flag_changes: bool,
@@ -97,6 +101,13 @@ struct ServerState {
     /// What SELECT reports as PERMANENTFLAGS; None sends none (all flags are kept).
     permanent_flags: Option<Flags>,
     sent_mail: Vec<OutgoingMail>,
+    /// The only password a login check ([`Connector::check_login`]) of the IMAP side takes;
+    /// None: any.
+    imap_password: Option<String>,
+    /// The same for the SMTP side.
+    smtp_password: Option<String>,
+    /// The servers login checks asked, in order.
+    checked_logins: Vec<LoginServer>,
     /// Raised by [`FakeServer::drop_connections`]: sessions opened before are dead.
     connection_epoch: u64,
     /// Set by [`FakeServer::silence_connections`]: sessions of this epoch get no answer.
@@ -241,6 +252,7 @@ impl FakeServer {
                 expunge_commands: 0,
                 reachable: Reachable::Both,
                 reject_mail: false,
+                deferred_recipient: None,
                 next_mail: NextMail::Answered,
                 refuse_flag_changes: false,
                 break_after: None,
@@ -248,6 +260,9 @@ impl FakeServer {
                 download_cut: None,
                 permanent_flags: None,
                 sent_mail: Vec::new(),
+                imap_password: None,
+                smtp_password: None,
+                checked_logins: Vec::new(),
                 connection_epoch: 0,
                 silent_epoch: None,
             })),
@@ -314,9 +329,31 @@ impl FakeServer {
         };
     }
 
+    /// Lets the IMAP side take only `password` in a login check (the sessions of added
+    /// accounts open without one).
+    pub fn require_imap_password(&self, password: &str) {
+        self.state().imap_password = Some(password.to_owned());
+    }
+
+    /// Lets the SMTP side take only `password` in a login check.
+    pub fn require_smtp_password(&self, password: &str) {
+        self.state().smtp_password = Some(password.to_owned());
+    }
+
+    /// The servers login checks asked so far, in order.
+    pub fn checked_logins(&self) -> Vec<LoginServer> {
+        self.state().checked_logins.clone()
+    }
+
     /// Lets the SMTP side refuse every message for good (like a 5xx answer).
     pub fn reject_mail(&self, reject: bool) {
         self.state().reject_mail = reject;
+    }
+
+    /// Lets the SMTP side put off every message to `recipient` (like a 450 answer to its RCPT;
+    /// None: takes them all again).
+    pub fn defer_mail_to(&self, recipient: Option<&str>) {
+        self.state().deferred_recipient = recipient.map(str::to_owned);
     }
 
     /// Takes the next message, then breaks the connection before the client hears that it did
@@ -606,6 +643,30 @@ impl FakeServer {
         }
     }
 
+    /// What the IMAP or SMTP side says to a login check with `password`.
+    fn judge_login(&self, server: LoginServer, password: &str) -> Result<(), LoginFailure> {
+        let state = self.state();
+        let (reachable, expected) = match server {
+            LoginServer::Incoming => (state.imap_reachable(), &state.imap_password),
+            LoginServer::Sending => (state.reachable != Reachable::Neither, &state.smtp_password),
+        };
+        let failure = |refused, reason: &str| LoginFailure {
+            server,
+            refused,
+            reason: reason.to_owned(),
+        };
+        if !reachable {
+            return Err(failure(false, "network error: connection refused"));
+        }
+        if expected
+            .as_deref()
+            .is_some_and(|expected| expected != password)
+        {
+            return Err(failure(true, "login failed: wrong password"));
+        }
+        Ok(())
+    }
+
     /// What the SMTP side does with `mail`: refuses it, or takes it (true if it then stalls).
     fn take_mail(&self, mail: &OutgoingMail) -> Result<bool, Error> {
         let mut state = self.state();
@@ -618,6 +679,11 @@ impl FakeServer {
         }
         if state.reject_mail {
             return Err(failure(true));
+        }
+        if let Some(recipient) = &state.deferred_recipient
+            && mail.recipients.contains(recipient)
+        {
+            return Err(Error::MailDeferred("450 domain not found".to_owned()));
         }
         state.sent_mail.push(mail.clone());
         match std::mem::replace(&mut state.next_mail, NextMail::Answered) {
@@ -676,6 +742,23 @@ impl Connector for FakeConnector {
 
     async fn connect_pop(&self, account: &AccountConfig) -> Result<FakePopSession, Error> {
         self.0.pop.connect(account).await
+    }
+
+    async fn check_login(
+        &self,
+        account: &AccountConfig,
+        server: LoginServer,
+        password: &str,
+    ) -> Result<(), LoginFailure> {
+        if server == LoginServer::Sending && account.smtp.is_none() {
+            return Ok(());
+        }
+        self.0.state().checked_logins.push(server);
+        if server == LoginServer::Incoming && account.pop3().is_some() {
+            let login = self.0.pop.check_password(password);
+            return login.map_err(|error| incoming_failure(&error.into()));
+        }
+        self.0.judge_login(server, password)
     }
 
     async fn send_mail(&self, _account: &AccountConfig, mail: &OutgoingMail) -> Result<(), Error> {

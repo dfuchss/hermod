@@ -29,12 +29,19 @@ impl InvitationCalendar {
         }
     }
 
-    /// Saves the choice of the mail account `account` if the user changed it.
-    pub(crate) async fn save(self, account: &str) -> Result<(), String> {
-        if !self.changed.get_untracked() {
-            return Ok(());
+    /// Saves the choice of the mail account `account` if the user changed it. The choice is
+    /// read at the call, not when the save runs: the form may be gone by then.
+    pub(crate) fn save(self, account: String) -> impl Future<Output = Result<(), String>> {
+        let choice = self
+            .changed
+            .get_untracked()
+            .then(|| self.chosen.get_untracked());
+        async move {
+            match choice {
+                Some(calendar) => set_invitation_calendar(&account, calendar).await,
+                None => Ok(()),
+            }
         }
-        set_invitation_calendar(account, self.chosen.get_untracked()).await
     }
 }
 

@@ -137,7 +137,8 @@ impl<C: Connector> Engine<C> {
     }
 
     /// Takes back a move or delete while the undo window holds it: nothing reaches the
-    /// server, and the messages show where they were. Local mail of POP3 accounts moves back.
+    /// server, and the messages show where they were (or where another
+    /// move still queued puts them). Local mail of POP3 accounts moves back.
     /// Too late once any of it is due; mail deleted for good from a local Trash stays deleted.
     pub async fn undo(&self, action: ActionId) -> Result<(), Error> {
         let now = now_millis();
@@ -153,7 +154,7 @@ impl<C: Connector> Engine<C> {
                 if let Some(taken) = store.take_held_operations(Batch(action.0), now)? {
                     for queued in taken {
                         if let Ok(operation) = operations::Operation::parse(&queued) {
-                            operations::revert_locally(store, &operation);
+                            operations::revert_locally(store, queued.id, &operation);
                         }
                     }
                     undone = true;

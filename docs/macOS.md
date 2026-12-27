@@ -20,7 +20,7 @@ Hermod updates itself from the releases (About Hermod: check, install, switch au
 |---|---|
 | Accounts and preferences | `~/Library/Application Support/org.fuchss.hermod/accounts.toml` |
 | Mail store | `~/Library/Application Support/org.fuchss.hermod/` (`index.sqlite`, `blobs/`) |
-| Passwords | the login Keychain, service `org.fuchss.hermod`, one item per account id |
+| Passwords | the login Keychain, service `org.fuchss.hermod.secrets`, one item for all accounts |
 | Opened attachments | a folder `opened-attachments` in Hermod's cache folder |
 
 ## Desktop integration

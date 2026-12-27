@@ -37,9 +37,18 @@ pub(crate) struct Style {
     day: bool,
     month: Option<Width>,
     year: bool,
-    time: bool,
+    time: Option<Clock>,
     calendar: Calendar,
     digits: Digits,
+}
+
+/// How exact a time is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Clock {
+    /// `14`, or `2 PM`.
+    Hour,
+    /// `14:05`, or `2:05 PM`.
+    Minute,
 }
 
 /// The digits a date is written in.
@@ -65,13 +74,18 @@ impl Style {
         day: false,
         month: None,
         year: false,
-        time: false,
+        time: None,
         calendar: Calendar::Locale,
         digits: Digits::Locale,
     };
     /// `14:05`, or `2:05 PM`.
     pub(crate) const TIME: Self = Self {
-        time: true,
+        time: Some(Clock::Minute),
+        ..Self::NONE
+    };
+    /// The hour alone, `2 PM`.
+    const HOUR: Self = Self {
+        time: Some(Clock::Hour),
         ..Self::NONE
     };
     /// The day of the month, `8`.
@@ -149,13 +163,13 @@ impl Style {
     };
     /// `Tue 8 December 2026, 14:05`.
     pub(crate) const WEEKDAY_DATE_TIME: Self = Self {
-        time: true,
+        time: Some(Clock::Minute),
         ..Self::WEEKDAY_DATE
     };
     /// `Tue 8 Dec 2026, 14:05`, the reader's date.
     pub(crate) const FULL: Self = Self {
         weekday: Some(Width::Short),
-        time: true,
+        time: Some(Clock::Minute),
         ..Self::MEDIUM_DATE
     };
 }
@@ -168,6 +182,20 @@ use stand_in as backend;
 /// Formats from now on in `format` (once at start, before any date is shown).
 pub(crate) fn set_regional(format: &RegionalFormat) {
     backend::set_regional(format);
+}
+
+/// The labels of the full hours `hours` of a day, short enough for a narrow column: `14:00`,
+/// or `2 PM` with a 12-hour clock.
+pub(crate) fn hour_labels(hours: std::ops::Range<i64>) -> Vec<(i64, String)> {
+    let style = hour_style(!day_periods().0.is_empty());
+    hours
+        .map(|hour| (hour, format(style, hour * 3_600)))
+        .collect()
+}
+
+/// How a full hour is written with a 12-hour clock (`twelve`) or a 24-hour one.
+const fn hour_style(twelve: bool) -> Style {
+    if twelve { Style::HOUR } else { Style::TIME }
 }
 
 /// `local` seconds in `style`.
@@ -194,7 +222,7 @@ pub(crate) fn range(style: Style, first: i64, last: i64) -> String {
 /// The formatters of the web view's `Intl`.
 #[cfg(target_arch = "wasm32")]
 mod intl {
-    use super::{Calendar, DatePart, Digits, Style, Width};
+    use super::{Calendar, Clock, DatePart, Digits, Style, Width};
     use hermod_protocol::{HourCycle, RegionalFormat};
     use js_sys::Intl::{
         DateTimeFormat, DateTimeFormatOptions, DayFormat, MonthFormat, NumericFormat,
@@ -231,7 +259,7 @@ mod intl {
     fn formatter(style: Style) -> DateTimeFormat {
         let regional = REGIONAL.with_borrow(Clone::clone);
         let options = options(style);
-        if style.time {
+        if style.time.is_some() {
             match regional.hour_cycle {
                 Some(HourCycle::H12) => options.set_hour_cycle(js_sys::Intl::HourCycle::H12),
                 Some(HourCycle::H23) => options.set_hour_cycle(js_sys::Intl::HourCycle::H23),
@@ -245,7 +273,7 @@ mod intl {
             .iter()
             .map(|locale| JsValue::from_str(locale))
             .collect();
-        if style.time && pads_hours(&locales, regional.hour_cycle) {
+        if style.time.is_some() && pads_hours(&locales, regional.hour_cycle) {
             // WebKit writes a numeric hour as `9:30` even where the locale's own clock shows
             // `09:30`; locales that write `9:30` themselves (ja, fi, …) keep the numeric hour.
             options.set_hour(NumericFormat::TwoDigit);
@@ -303,8 +331,10 @@ mod intl {
         if style.year {
             options.set_year(YearFormat::Numeric);
         }
-        if style.time {
+        if style.time.is_some() {
             options.set_hour(NumericFormat::Numeric);
+        }
+        if style.time == Some(Clock::Minute) {
             options.set_minute(NumericFormat::TwoDigit);
         }
         options
@@ -380,7 +410,7 @@ mod intl {
 /// What native builds show instead: close to `en-GB`, from `strftime` patterns.
 #[cfg(not(target_arch = "wasm32"))]
 mod stand_in {
-    use super::{DatePart, Style, Width};
+    use super::{Clock, DatePart, Style, Width};
     use hermod_protocol::RegionalFormat;
     use jiff::Timestamp;
     use jiff::tz::TimeZone;
@@ -415,9 +445,10 @@ mod stand_in {
             .chain(style.year.then_some("%Y"))
             .collect();
         match (date.is_empty(), style.time) {
+            (true, Some(Clock::Hour)) => "%-I %p".to_owned(),
             (true, _) => "%H:%M".to_owned(),
-            (false, true) => format!("{}, %H:%M", date.join(" ")),
-            (false, false) => date.join(" "),
+            (false, Some(_)) => format!("{}, %H:%M", date.join(" ")),
+            (false, None) => date.join(" "),
         }
     }
 
@@ -493,6 +524,18 @@ mod tests {
         ] {
             assert_eq!(format(style, AFTERNOON), text);
         }
+    }
+
+    #[test]
+    fn full_hours_are_short_with_a_12_hour_clock() {
+        let noon = 12 * 3_600;
+        assert_eq!(format(hour_style(false), noon), "12:00");
+        assert_eq!(format(hour_style(true), noon), "12 PM");
+        assert_eq!(format(hour_style(true), 4 * 3_600), "4 AM");
+        // The stand-in has words for AM and PM, as a 12-hour locale does.
+        let labels = hour_labels(1..24);
+        assert_eq!(labels.len(), 23);
+        assert_eq!(labels[22], (23, "11 PM".to_owned()));
     }
 
     #[test]

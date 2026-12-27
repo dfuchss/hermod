@@ -8,6 +8,7 @@ use crate::format;
 use crate::icon::Icon;
 use crate::message_list::MessageList;
 use crate::state::Ui;
+use crate::today::Today;
 use hermod_protocol::{ComposeOpen, DraftSummary, MailboxSummary};
 use leptos::prelude::*;
 
@@ -106,8 +107,15 @@ fn DraftList(account: String) -> impl IntoView {
 #[component]
 fn DraftRow(draft: DraftSummary, confirming: RwSignal<Option<i64>>) -> impl IntoView {
     let ui = expect_context::<Ui>();
-    let now = format::now_seconds();
-    let date = format::list_date(draft.date, now, format::local_offset_seconds(draft.date));
+    let today = expect_context::<Today>();
+    let saved_at = draft.date;
+    let date = move || {
+        format::list_date(
+            saved_at,
+            today.now(),
+            format::local_offset_seconds(saved_at),
+        )
+    };
     let subject = match (&draft.subject, draft.encrypted) {
         (Some(subject), _) if !subject.trim().is_empty() => subject.clone(),
         (None, true) => "Encrypted draft".to_owned(),

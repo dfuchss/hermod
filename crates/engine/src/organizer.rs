@@ -166,11 +166,22 @@ fn changed(base: &ICalendar, new: &ICalendar) -> bool {
     })
 }
 
-/// The SEQUENCE after a change from `base`: one more for a significant change, else the same
-/// (a new event starts at 0).
-pub(crate) fn sequence_after(base: Option<&ICalendar>, significant: bool) -> i64 {
+/// The highest SEQUENCE of the object's events: other clients raise that of a changed
+/// occurrence alone, and the attendees ignore a later mail with a lower one (RFC 5546, 2.1.4).
+fn highest_sequence(calendar: &ICalendar) -> i64 {
+    imip::events(calendar)
+        .filter_map(|event| event.property(&ICalendarProperty::Sequence))
+        .filter_map(|entry| entry.values.first()?.as_integer())
+        .max()
+        .unwrap_or_default()
+}
+
+/// The SEQUENCE after a change from `base`: above all of its events for a significant change,
+/// else the same (a new event starts at 0).
+fn sequence_after(base: Option<&ICalendar>, significant: bool) -> i64 {
     match base {
-        Some(base) => imip::sequence(base) + i64::from(significant),
+        Some(base) if significant => highest_sequence(base) + 1,
+        Some(base) => imip::sequence(base),
         None => 0,
     }
 }
@@ -213,6 +224,45 @@ pub(crate) fn set_sequence(calendar: &mut ICalendar, sequence: i64) {
             ICalendarProperty::Sequence,
             ICalendarValue::Integer(sequence),
         );
+    }
+}
+
+/// Sets the SEQUENCE of every event after a change from `base` (see [`sequence_after`]), at
+/// least `least`.
+pub(crate) fn follow_sequence(
+    calendar: &mut ICalendar,
+    base: Option<&ICalendar>,
+    significant: bool,
+    least: i64,
+) {
+    set_sequence(calendar, sequence_after(base, significant).max(least));
+    if let Some(base) = base.filter(|_| !significant) {
+        keep_occurrence_sequences(calendar, base, least);
+    }
+}
+
+/// Gives the changed occurrences the SEQUENCE they have in `base` (at least `least`): after a
+/// change nobody is told of, theirs may stay above that of the series.
+fn keep_occurrence_sequences(calendar: &mut ICalendar, base: &ICalendar, least: i64) {
+    for event in events_mut(calendar) {
+        let Some(id) = event.property(&ICalendarProperty::RecurrenceId) else {
+            continue;
+        };
+        let kept = imip::events(base)
+            .find(|before| {
+                before
+                    .property(&ICalendarProperty::RecurrenceId)
+                    .is_some_and(|known| known.values == id.values)
+            })
+            .and_then(|before| before.property(&ICalendarProperty::Sequence))
+            .and_then(|entry| entry.values.first()?.as_integer());
+        if let Some(sequence) = kept {
+            set_property(
+                event,
+                ICalendarProperty::Sequence,
+                ICalendarValue::Integer(sequence.max(least)),
+            );
+        }
     }
 }
 
@@ -566,7 +616,7 @@ pub(crate) fn deletion_mail(
         return Ok(Vec::new());
     }
     let summary = summary(event);
-    let sequence = imip::sequence(event) + 1;
+    let sequence = highest_sequence(event) + 1;
     let cancel = cancel(event, whom, true, sequence, now)
         .ok_or_else(|| Error::InvalidEvent("the event cannot be read".to_owned()))?;
     let body = format!(
@@ -777,6 +827,24 @@ mod tests {
         assert_eq!(sequence_after(Some(&base), plan.significant), 3);
         let renamed = parsed(&EVENT.replace("Room 1", "Room 2"));
         assert!(super::plan(Some(&base), &renamed, &me()).significant);
+    }
+
+    #[test]
+    fn a_change_goes_above_the_sequence_of_a_changed_occurrence() {
+        let base = parsed(&EVENT.replace(
+            "END:VEVENT\r\nEND:VCALENDAR",
+            "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:meeting-1\r\nSEQUENCE:5\r\n\
+             RECURRENCE-ID:20270317T100000Z\r\nDTSTART:20270317T130000Z\r\n\
+             END:VEVENT\r\nEND:VCALENDAR",
+        ));
+        assert_eq!(sequence_after(Some(&base), true), 6);
+        // Nobody is told: the answers to the last invitation still count.
+        assert_eq!(sequence_after(Some(&base), false), 2);
+        let mut changed = base.clone();
+        set_sequence(&mut changed, 3);
+        follow_sequence(&mut changed, Some(&base), false, 0);
+        assert_eq!(imip::sequence(&changed), 2);
+        assert_eq!(sequence_after(Some(&changed), true), 6);
     }
 
     #[test]

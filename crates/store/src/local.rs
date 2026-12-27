@@ -410,8 +410,8 @@ impl Store {
         })
     }
 
-    /// Deletes a message for good, with its search entry and (unless another message has the
-    /// same bytes) its blob. Unknown ids are ignored.
+    /// Deletes a message for good, with its search entry and (unless another message, outgoing
+    /// mail, a draft or a queued import has the same bytes) its blob. Unknown ids are ignored.
     pub fn purge_message(&mut self, message: MessageId) -> Result<(), Error> {
         let transaction = self.connection.transaction()?;
         let hash: Option<String> = transaction
@@ -428,7 +428,8 @@ impl Store {
             .query_row(
                 "SELECT 1 FROM messages WHERE blob_hash = ?1 UNION ALL
                  SELECT 1 FROM outbox WHERE blob_hash = ?1 UNION ALL
-                 SELECT 1 FROM drafts WHERE blob_hash = ?1 LIMIT 1",
+                 SELECT 1 FROM drafts WHERE blob_hash = ?1 UNION ALL
+                 SELECT 1 FROM operations WHERE target = 'blob:' || ?1 LIMIT 1",
                 [&hash],
                 |row| row.get(0),
             )
@@ -767,6 +768,29 @@ mod tests {
             0,
             "the blob went with the last message"
         );
+    }
+
+    #[test]
+    fn purging_keeps_the_bytes_a_queued_import_needs() {
+        let (_directory, mut store, account, inbox, _) = setup();
+        let raw = b"Subject: imported\r\n\r\nbytes\r\n";
+        let message = store.insert_local_message(inbox, &message(raw)).unwrap();
+        let blob = store.write_durable_blob(raw).unwrap();
+        let target = crate::imported_blob_target(blob.hash());
+        let import = crate::NewOperation {
+            kind: "import",
+            target: Some(&target),
+            payload: "{}",
+            not_before: 0,
+        };
+        let batch = store.new_batch().unwrap();
+        let import = store.enqueue_operation(&account, batch, &import).unwrap();
+        store.purge_message(message).unwrap();
+        assert_eq!(store.blob(blob.hash()).unwrap(), raw);
+        // Once the import is done, nothing needs them any more.
+        store.remove_operation(import).unwrap();
+        store.release_blob(blob.hash()).unwrap();
+        assert_eq!(store.gc_blobs().unwrap(), 1);
     }
 
     #[test]

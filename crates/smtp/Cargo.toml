@@ -18,6 +18,7 @@ test-roots = ["hermod-core/test-roots"]
 [dependencies]
 hermod-core.workspace = true
 lettre.workspace = true
+rustls-platform-verifier.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "time"] }
 tokio-rustls.workspace = true

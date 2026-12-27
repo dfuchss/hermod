@@ -134,6 +134,17 @@ impl Setup {
             .expect("pending operations")
     }
 
+    /// Waits until the replay a change triggered is done, without a sync.
+    async fn replayed(&self) {
+        for _ in 0..200 {
+            if self.pending().await == 0 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the changes were not replayed");
+    }
+
     async fn sync(&self) {
         self.engine.sync(&account_id()).await.expect("sync");
     }
@@ -361,6 +372,130 @@ async fn flag_set_while_moving_reaches_a_target_with_higher_modseqs() {
     );
     assert_eq!(setup.local_flags(message).await, ["\\Flagged"]);
     assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+/// The move is replayed, but its target not synced since: the modseq recorded for the target
+/// says nothing about the message, so a flag set now is not taken for a conflict.
+#[tokio::test]
+async fn flag_set_after_a_move_was_replayed_reaches_the_server() {
+    let setup = Setup::new(CONDSTORE_MOVE_UIDPLUS, &["one"], &[("Archive", None)]).await;
+    setup.server.deliver("Archive", &mail("a"));
+    setup.sync().await;
+    let message = setup.inbox_message("one").await;
+    setup
+        .engine
+        .move_message(message, setup.mailbox("Archive").await)
+        .await
+        .unwrap();
+    setup.replayed().await;
+    assert_eq!(setup.server.uids("Archive"), [Uid(1), Uid(2)]);
+
+    setup
+        .engine
+        .set_flag(message, "\\Flagged", true)
+        .await
+        .unwrap();
+    setup.replayed().await;
+    assert_eq!(
+        setup.server.flags("Archive", Uid(2)),
+        Some(strings(&["\\Flagged"]))
+    );
+    assert_eq!(setup.local_flags(message).await, ["\\Flagged"]);
+
+    // From here on its own modseq is known: another client's change wins again.
+    setup.server.set_offline(true);
+    setup
+        .engine
+        .set_flag(message, "\\Flagged", false)
+        .await
+        .unwrap();
+    setup.server.set_flags("Archive", Uid(2), &["\\Seen"]);
+    setup.server.set_offline(false);
+    setup.sync().await;
+    assert_eq!(
+        setup.server.flags("Archive", Uid(2)),
+        Some(strings(&["\\Seen"]))
+    );
+    assert_eq!(setup.local_flags(message).await, ["\\Seen"]);
+    assert_eq!(setup.pending().await, 0);
+    setup.engine.shutdown().await;
+}
+
+/// New mail is listed while the sync that brings it still downloads older batches: a flag set
+/// then is replayed between two batches, before the sync recorded the mailbox's modseq.
+#[tokio::test]
+async fn flag_set_on_new_mail_while_its_sync_runs_reaches_the_server() {
+    let setup = Setup::new(CONDSTORE, &["old"], &[]).await;
+    // More than two batches of 200, the newest first.
+    for number in 0..450 {
+        setup
+            .server
+            .deliver("INBOX", &mail(&format!("new{number}")));
+    }
+    setup
+        .server
+        .set_fetch_delay(std::time::Duration::from_millis(300));
+    let flag_the_newest = async {
+        let message = loop {
+            if let Some(message) = setup.message("INBOX", "new449").await {
+                break message;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        };
+        setup
+            .engine
+            .set_flag(message, "\\Flagged", true)
+            .await
+            .unwrap();
+        message
+    };
+    let ((), message) = tokio::join!(setup.sync(), flag_the_newest);
+    setup.replayed().await;
+
+    assert_eq!(
+        setup.server.flags("INBOX", Uid(451)),
+        Some(strings(&["\\Flagged"]))
+    );
+    assert_eq!(setup.local_flags(message).await, ["\\Flagged"]);
+    setup.engine.shutdown().await;
+}
+
+/// The running sync showed what another client did to an older message; a flag the user sets
+/// then is no conflict with it.
+#[tokio::test]
+async fn flag_set_on_a_message_the_running_sync_updated_reaches_the_server() {
+    let setup = Setup::new(CONDSTORE, &["old"], &[]).await;
+    let message = setup.inbox_message("old").await;
+    setup.server.set_flags("INBOX", Uid(1), &["\\Seen"]);
+    // More than two batches of 200, the newest first.
+    for number in 0..450 {
+        setup
+            .server
+            .deliver("INBOX", &mail(&format!("new{number}")));
+    }
+    setup
+        .server
+        .set_fetch_delay(std::time::Duration::from_millis(300));
+    let flag_the_old = async {
+        while setup.local_flags(message).await != ["\\Seen"] {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        setup
+            .engine
+            .set_flag(message, "\\Flagged", true)
+            .await
+            .unwrap();
+    };
+    tokio::join!(setup.sync(), flag_the_old);
+    setup.replayed().await;
+
+    let mut there = setup.server.flags("INBOX", Uid(1)).expect("on the server");
+    there.sort();
+    assert_eq!(there, ["\\Flagged", "\\Seen"]);
+    let mut here = setup.local_flags(message).await;
+    here.sort();
+    assert_eq!(here, ["\\Flagged", "\\Seen"]);
     setup.engine.shutdown().await;
 }
 

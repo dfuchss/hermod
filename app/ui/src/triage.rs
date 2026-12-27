@@ -10,7 +10,7 @@ use crate::state::{Dialog, ListData, ListSource, NoticeKind, Ui};
 use crate::toasts::{NewToast, ToastAction};
 use hermod_protocol::{MailboxSummary, MessageFilter, MessageSort};
 use leptos::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) const SEEN: &str = "\\Seen";
 pub(crate) const FLAGGED: &str = "\\Flagged";
@@ -370,13 +370,42 @@ fn patch_rows(ui: Ui, ids: &[i64], flag: &str, set: bool) {
     });
 }
 
+/// The messages of `ids` a change of a flag to `set` really changes, given which had it
+/// `before`: what Undo sets back. One whose state is not known counts as changed.
+fn changed_ids(ids: &[i64], before: &HashMap<i64, bool>, set: bool) -> Vec<i64> {
+    ids.iter()
+        .copied()
+        .filter(|id| before.get(id) != Some(&set))
+        .collect()
+}
+
+/// Whether each of those of `ids` that `before` lacks (rows the list has not loaded) has
+/// `flag`, asked of the store. Without an answer they stay unknown.
+async fn load_flags(ids: &[i64], before: &HashMap<i64, bool>, flag: &str) -> HashMap<i64, bool> {
+    let missing: Vec<i64> = ids
+        .iter()
+        .copied()
+        .filter(|id| !before.contains_key(id))
+        .collect();
+    if missing.is_empty() {
+        return HashMap::new();
+    }
+    api::list_message_summaries(&missing)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|summary| (summary.id, summary.flags.iter().any(|known| known == flag)))
+        .collect()
+}
+
 /// Sets or clears `flag` on `ids` at once; with `feedback`, a toast confirms it and offers to
-/// set it back. Returns at once; the list shows the change before the store has it.
+/// set it back where it changed. Returns at once; the list shows the change before the store has
+/// it.
 pub(crate) fn set_flag(ui: Ui, ids: Vec<i64>, flag: &'static str, set: bool, feedback: bool) {
     if ids.is_empty() {
         return;
     }
-    let before: Vec<(i64, bool)> = ui.list().with_untracked(|ListData { rows, .. }| {
+    let before: HashMap<i64, bool> = ui.list().with_untracked(|ListData { rows, .. }| {
         ids.iter()
             .filter_map(|id| {
                 rows.get(id)
@@ -386,16 +415,25 @@ pub(crate) fn set_flag(ui: Ui, ids: Vec<i64>, flag: &'static str, set: bool, fee
     });
     patch_rows(ui, &ids, flag, set);
     leptos::task::spawn_local(async move {
+        // Asked before the change: afterwards the store no longer knows.
+        let mut known = before.clone();
+        if feedback {
+            known.extend(load_flags(&ids, &before, flag).await);
+        }
         match api::set_flags(&ids, flag, set).await {
             Ok(_) => {
                 if feedback {
                     let text = flag_text(flag, set, ids.len());
-                    let undo = ToastAction::UndoFlag {
-                        ids,
-                        flag,
-                        set: !set,
-                    };
-                    ui.toast(NewToast::new(NoticeKind::Success, text).with_action(undo));
+                    let mut toast = NewToast::new(NoticeKind::Success, text);
+                    let changed = changed_ids(&ids, &known, set);
+                    if !changed.is_empty() {
+                        toast = toast.with_action(ToastAction::UndoFlag {
+                            ids: changed,
+                            flag,
+                            set: !set,
+                        });
+                    }
+                    ui.toast(toast);
                 }
                 changed(ui);
             }
@@ -487,6 +525,17 @@ mod tests {
         // A search hit in a POP3 Trash among others: asked, and worded as a move.
         let mixed = DeleteOutcome::of_plan(3, 1, 1);
         assert!(!mixed.permanent && !mixed.undoable);
+    }
+
+    #[test]
+    fn undoing_a_flag_leaves_messages_that_already_had_the_state() {
+        let before = HashMap::from([(1, true), (2, false), (3, true)]);
+        assert_eq!(changed_ids(&[1, 2, 3], &before, true), [2]);
+        assert_eq!(changed_ids(&[1, 2, 3], &before, false), [1, 3]);
+        // Nothing changed: nothing to undo.
+        assert_eq!(changed_ids(&[1, 3], &before, true), [] as [i64; 0]);
+        // Unknown before: it may have changed.
+        assert_eq!(changed_ids(&[1, 4], &before, true), [4]);
     }
 
     #[test]

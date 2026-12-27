@@ -10,7 +10,7 @@
 use crate::notify::{Toast, shorten, show_toasts};
 use crate::state::AppState;
 use chrono::DateTime;
-use hermod_protocol::{EngineEvent, EventReminder};
+use hermod_protocol::{EngineEvent, EventReminder, HourCycle};
 use tauri::{AppHandle, Manager};
 use tokio::sync::broadcast::{self, error::RecvError};
 
@@ -37,7 +37,7 @@ pub(crate) async fn run(app: AppHandle, mut events: broadcast::Receiver<EngineEv
                 let enabled = app
                     .try_state::<AppState>()
                     .is_some_and(|state| state.engine.preferences().notifications.reminders);
-                show_toasts(&app, plan(&reminders, enabled));
+                show_toasts(&app, plan(&reminders, enabled, crate::regional::clock()));
             }
             Ok(_) | Err(RecvError::Lagged(_)) => {}
             Err(RecvError::Closed) => return,
@@ -46,8 +46,9 @@ pub(crate) async fn run(app: AppHandle, mut events: broadcast::Receiver<EngineEv
 }
 
 /// The notifications of reminders due together: one each, or for more than
-/// [`MOST_SINGLE_NOTIFICATIONS`] one that names them. Nothing for `enabled == false`.
-pub(crate) fn plan(reminders: &[EventReminder], enabled: bool) -> Vec<Toast> {
+/// [`MOST_SINGLE_NOTIFICATIONS`] one that names them, with times by `cycle`. Nothing for
+/// `enabled == false`.
+pub(crate) fn plan(reminders: &[EventReminder], enabled: bool, cycle: HourCycle) -> Vec<Toast> {
     if !enabled || reminders.is_empty() {
         return Vec::new();
     }
@@ -61,7 +62,7 @@ pub(crate) fn plan(reminders: &[EventReminder], enabled: bool) -> Vec<Toast> {
         .iter()
         .map(|reminder| Toast {
             title: shorten(&title(reminder)),
-            body: body(reminder),
+            body: body(reminder, cycle),
         })
         .collect()
 }
@@ -90,11 +91,11 @@ fn titles(reminders: &[EventReminder]) -> String {
 
 /// When the occurrence is (relative to now and as local times) and, on a line of its own,
 /// where.
-fn body(reminder: &EventReminder) -> String {
+fn body(reminder: &EventReminder, cycle: HourCycle) -> String {
     let when = if reminder.all_day {
         days(reminder)
     } else {
-        format!("{}, {}", soon(reminder), times(reminder))
+        format!("{}, {}", soon(reminder), times(reminder, cycle))
     };
     let mut lines = vec![capitalized(&shorten(&when))];
     if let Some(location) = reminder
@@ -122,12 +123,12 @@ fn soon(reminder: &EventReminder) -> String {
 }
 
 /// `14:00–15:00`; `14:00` without duration; the end's day too if it ends on another.
-fn times(reminder: &EventReminder) -> String {
-    let start = clock(reminder.local_start);
+fn times(reminder: &EventReminder, cycle: HourCycle) -> String {
+    let start = clock(reminder.local_start, cycle);
     if reminder.local_end <= reminder.local_start {
         return start;
     }
-    let end = clock(reminder.local_end);
+    let end = clock(reminder.local_end, cycle);
     if reminder.local_end.div_euclid(DAY) == reminder.local_start.div_euclid(DAY) {
         format!("{start}–{end}")
     } else {
@@ -161,9 +162,13 @@ fn day(now: i64, local: i64) -> String {
     }
 }
 
-/// The wall-clock time of `local` (seconds read as if UTC), e.g. `14:00`.
-fn clock(local: i64) -> String {
-    DateTime::from_timestamp(local, 0).map_or_default(|time| time.format("%H:%M").to_string())
+/// The wall-clock time of `local` (seconds read as if UTC), `14:00` or `2:00 PM`.
+fn clock(local: i64, cycle: HourCycle) -> String {
+    let pattern = match cycle {
+        HourCycle::H12 => "%-I:%M %p",
+        HourCycle::H23 => "%H:%M",
+    };
+    DateTime::from_timestamp(local, 0).map_or_default(|time| time.format(pattern).to_string())
 }
 
 fn capitalized(text: &str) -> String {
@@ -199,7 +204,7 @@ mod tests {
     }
 
     fn only(reminder: &EventReminder) -> Toast {
-        let mut toasts = plan(std::slice::from_ref(reminder), true);
+        let mut toasts = plan(std::slice::from_ref(reminder), true, HourCycle::H23);
         assert_eq!(toasts.len(), 1);
         toasts.remove(0)
     }
@@ -223,6 +228,15 @@ mod tests {
             only(&begun).body,
             "Started 5 minutes ago, 14:00–15:00\nRoom 4"
         );
+    }
+
+    #[test]
+    fn times_follow_the_regions_clock() {
+        let lunch = reminder("2026-03-10 11:45", "2026-03-10 12:00", "2026-03-10 13:30");
+        let toasts = plan(std::slice::from_ref(&lunch), true, HourCycle::H12);
+        assert_eq!(toasts[0].body, "In 15 minutes, 12:00 PM–1:30 PM\nRoom 4");
+        assert_eq!(clock(at("2026-03-10 00:05"), HourCycle::H12), "12:05 AM");
+        assert_eq!(clock(at("2026-03-10 00:05"), HourCycle::H23), "00:05");
     }
 
     #[test]
@@ -263,15 +277,15 @@ mod tests {
             one.clone(),
         ];
         assert_eq!(
-            plan(&burst, true),
+            plan(&burst, true, HourCycle::H23),
             [Toast {
                 title: "5 event reminders".to_owned(),
                 body: "Planning, Untitled event, Planning and 2 more".to_owned()
             }]
         );
-        assert_eq!(plan(&burst[..3], true).len(), 3);
-        assert_eq!(plan(&burst, false), Vec::<Toast>::new());
-        assert_eq!(plan(&[], true), Vec::<Toast>::new());
+        assert_eq!(plan(&burst[..3], true, HourCycle::H23).len(), 3);
+        assert_eq!(plan(&burst, false, HourCycle::H23), Vec::<Toast>::new());
+        assert_eq!(plan(&[], true, HourCycle::H23), Vec::<Toast>::new());
     }
 
     #[test]

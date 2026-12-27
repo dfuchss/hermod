@@ -129,6 +129,26 @@ pub struct AddedAccount {
     pub keyring_error: Option<String>,
 }
 
+/// A mail account's server that takes a login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LoginServer {
+    /// IMAP or POP3.
+    Incoming,
+    /// SMTP.
+    Sending,
+}
+
+/// Why trying the login of an account that is not added yet failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoginFailure {
+    pub server: LoginServer,
+    /// The server refused the user name or password (else it could not be asked).
+    pub refused: bool,
+    /// The technical message.
+    pub reason: String,
+}
+
 /// A mailbox of an account as stored offline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MailboxSummary {

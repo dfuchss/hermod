@@ -114,7 +114,7 @@ fn box_keys(ui: Ui, typed: RwSignal<String>, pause: Pause, event: &web_sys::Keyb
                 let _ = input.blur();
             }
         }
-        "ArrowDown" if !crate::keys::is_composing(event) && focus_first_hit(ui) => {
+        "ArrowDown" if focus_first_hit(ui) => {
             event.prevent_default();
         }
         _ => {}
@@ -333,7 +333,7 @@ impl SuggestionList {
     ) -> bool {
         let modified = event.meta_key() || event.ctrl_key() || event.alt_key();
         let open = self.shown.with_untracked(|shown| !shown.is_empty());
-        if !open || modified || crate::keys::is_composing(event) {
+        if !open || modified {
             return false;
         }
         match event.key().as_str() {
@@ -402,6 +402,10 @@ impl SearchField {
 
     /// The suggestion list's keys first, then the box's own.
     fn key_down(self, event: &web_sys::KeyboardEvent) {
+        // An input method's keys are its own: Escape drops its candidate, not the search.
+        if crate::keys::is_composing(event) {
+            return;
+        }
         if self.suggestions.key(self.ui, self.typed, self.pause, event) {
             return;
         }

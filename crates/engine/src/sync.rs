@@ -13,7 +13,7 @@ use crate::changes::MailboxChanges;
 use crate::error::Error;
 use crate::news;
 use crate::store_handle::StoreHandle;
-use hermod_core::{AccountId, Flags, MailboxId, MessageId, Uid, UidValidity};
+use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
 use hermod_imap::{
     ChangeDetection, ImapSession, KnownMailboxState, MailboxInfo, MailboxStatus, MessageSize,
     RawMessage, SpecialUse, UidSet,
@@ -213,21 +213,13 @@ pub(crate) async fn begin_mailbox(
     mailbox: &MailboxInfo,
     plan: DownloadPlan,
 ) -> Result<MailboxSync, Error> {
-    let (mailbox_id, mut state) = open_mailbox(store, account, mailbox).await?;
+    let (mailbox_id, state) = open_mailbox(store, account, mailbox).await?;
     let known_state = known_state(session.change_detection(), &state);
     let status = session.examine(&mailbox.name, known_state).await?;
     let uid_validity = status
         .uid_validity
         .ok_or_else(|| Error::MissingUidValidity(mailbox.name.clone()))?;
-    let reset = state
-        .uid_validity
-        .is_some_and(|stored| stored != uid_validity);
-    if reset {
-        store
-            .run(move |store| store.reset_mailbox(mailbox_id, uid_validity))
-            .await?;
-        state = SyncState::default();
-    }
+    let (state, reset) = note_uid_validity(store, mailbox_id, state, uid_validity).await?;
     let local = store
         .run(move |store| store.message_flags(mailbox_id))
         .await?;
@@ -237,7 +229,7 @@ pub(crate) async fn begin_mailbox(
         // Mail the server filed as spam does not change anyone's Autocrypt state.
         autocrypt: mailbox.special_use != Some(SpecialUse::Junk),
     };
-    apply_changes(store, target, &changes).await?;
+    apply_changes(store, target, &changes, state.highest_modseq).await?;
     // Drafts come whole: they are opened to be edited.
     let policy = if mailbox.special_use == Some(SpecialUse::Drafts) {
         DownloadPolicy::default()
@@ -267,6 +259,39 @@ pub(crate) async fn begin_mailbox(
         headers,
         reopen: false,
     })
+}
+
+/// Records the server's UIDVALIDITY before messages are stored under it, so that their UIDs can
+/// be checked against it while a first sync still runs, and by the next one if it breaks off.
+/// If the mailbox was renumbered since `state`, its messages are dropped first. Returns the
+/// state to sync from (still without UIDVALIDITY on a first sync, which is how
+/// [`news::announces`] knows it; one that resumes has no [`SyncState::uid_next`], so nothing is
+/// news then either) and whether the mailbox was renumbered.
+async fn note_uid_validity(
+    store: &StoreHandle,
+    mailbox: MailboxId,
+    state: SyncState,
+    uid_validity: UidValidity,
+) -> Result<(SyncState, bool), Error> {
+    match state.uid_validity {
+        Some(stored) if stored == uid_validity => Ok((state, false)),
+        Some(_) => {
+            store
+                .run(move |store| store.reset_mailbox(mailbox, uid_validity))
+                .await?;
+            Ok((SyncState::default(), true))
+        }
+        None => {
+            let noted = SyncState {
+                uid_validity: Some(uid_validity),
+                ..state
+            };
+            store
+                .run(move |store| store.record_sync_state(mailbox, &noted))
+                .await?;
+            Ok((state, false))
+        }
+    }
 }
 
 /// The UIDNEXT to record: the server's, but above every message it listed (one may arrive
@@ -717,20 +742,32 @@ struct Target {
     autocrypt: bool,
 }
 
-/// Removes the vanished messages and stores the changed flags.
+/// Removes the vanished messages and stores the changed flags, with the modseqs above
+/// `recorded` (the mailbox's, from the last completed sync; this one records its own at the
+/// end): a flag the user sets until then is no conflict with what they already see.
 async fn apply_changes(
     store: &StoreHandle,
     target: Target,
     changes: &MailboxChanges,
+    recorded: Option<ModSeq>,
 ) -> Result<(), Error> {
     let mailbox_id = target.id;
     let removed = changes.removed.clone();
     let flag_updates = changes.flag_updates.clone();
+    let modseqs: Vec<(Uid, ModSeq)> = changes
+        .modseqs
+        .iter()
+        .copied()
+        .filter(|(_, modseq)| Some(*modseq) > recorded)
+        .collect();
     store
         .run(move |store| {
             store.remove_messages(mailbox_id, &removed)?;
             for (uid, flags) in &flag_updates {
                 store.update_flags(mailbox_id, *uid, flags)?;
+            }
+            for (uid, modseq) in modseqs {
+                store.record_seen_modseq(mailbox_id, uid, modseq)?;
             }
             Ok(())
         })

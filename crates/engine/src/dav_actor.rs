@@ -8,7 +8,7 @@ use crate::config::{DavAccountConfig, DavCollections};
 use crate::connector::Connector;
 use crate::contacts::{self, DiscoveredBooks};
 use crate::dav_collections::SwitchedOff;
-use crate::dav_replay::{self, Backends};
+use crate::dav_replay::{self, Backends, Replayed};
 use crate::engine::EngineSettings;
 use crate::error::Error;
 use crate::store_handle::StoreHandle;
@@ -167,7 +167,7 @@ impl<C: Connector> DavActor<C> {
                 let _ = self.replay().await;
             }
             DavCommand::Replay { reply } => {
-                let result = self.replay().await;
+                let result = self.replay().await.and_then(Replayed::into_result);
                 if let Some(reply) = reply {
                     let _ = reply.send(result);
                 }
@@ -188,7 +188,7 @@ impl<C: Connector> DavActor<C> {
     }
 
     /// Replays the waiting changes (see `dav_replay.rs`).
-    async fn replay(&mut self) -> Result<u32, Error> {
+    async fn replay(&mut self) -> Result<Replayed, Error> {
         let result = dav_replay::replay(Backends {
             contacts: &mut self.contacts,
             calendars: &mut self.calendars,
@@ -229,11 +229,15 @@ impl<C: Connector> DavActor<C> {
         self.contacts = None;
         self.calendars = None;
         // Changes made here go first, so the sync brings back what the server made of them;
-        // offline, the sync would fail the same way.
-        let mut result = self.replay().await.map(drop);
-        if result.is_ok() {
-            result = self.sync_collections().await;
-        }
+        // offline, the sync would fail the same way. A change the server failed on does not
+        // stop the sync, which leaves its item alone; it is reported unless the sync failed.
+        let result = match self.replay().await {
+            Ok(replayed) => {
+                let synced = self.sync_collections().await;
+                synced.and_then(|()| replayed.into_result().map(drop))
+            }
+            Err(error) => Err(error),
+        };
         match &result {
             Ok(()) => self.context.set_redirect(None),
             Err(Error::Backend(BackendError::Redirected { to, .. })) => {

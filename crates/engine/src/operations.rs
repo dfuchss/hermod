@@ -236,7 +236,7 @@ impl Operation {
     fn kind(&self) -> &'static str {
         match self {
             Self::Flags { .. } => FLAGS,
-            Self::Move { .. } | Self::CopiedMove { .. } => "move",
+            Self::Move { .. } | Self::CopiedMove { .. } => MOVE,
             Self::Delete { .. } => "delete",
             Self::Copy { .. } => COPY,
             Self::SaveDraft { .. } => SAVE_DRAFT,
@@ -296,6 +296,7 @@ impl Operation {
 }
 
 const FLAGS: &str = "flags";
+const MOVE: &str = "move";
 const COPY: &str = "copy";
 pub(crate) const SAVE_DRAFT: &str = "save-draft";
 
@@ -541,12 +542,14 @@ pub(crate) fn delete_message(
     }
 }
 
-/// Shows a message again whose move or delete was taken back (undone, or refused).
-pub(crate) fn revert_locally(store: &Store, operation: &Operation) {
+/// Shows a message again whose move or delete `operation` (queued as `id`) was taken back
+/// (undone, or refused).
+pub(crate) fn revert_locally(store: &Store, id: i64, operation: &Operation) {
     // The row may be gone already; then there is nothing to show.
     match operation {
         Operation::Move { target, .. } | Operation::CopiedMove { target, .. } => {
-            let _ = store.set_pending_mailbox(target.message, None);
+            let pending = other_move(store, target.message, id);
+            let _ = store.set_pending_mailbox(target.message, pending);
         }
         Operation::Delete { target } => {
             let _ = store.set_hidden(target.message, false);
@@ -561,6 +564,21 @@ pub(crate) fn revert_locally(store: &Store, operation: &Operation) {
         }
         _ => {}
     }
+}
+
+/// Where the newest queued move of `message` other than the change `id` puts it; None without
+/// one (or if its destination is gone: that move will fail).
+fn other_move(store: &Store, message: MessageId, id: i64) -> Option<MailboxId> {
+    let queued = store
+        .latest_operation_of(&message_key(message), MOVE)
+        .ok()?
+        .filter(|queued| queued.id != id)?;
+    let (Operation::Move { destination, .. } | Operation::CopiedMove { destination, .. }) =
+        Operation::parse(&queued).ok()?
+    else {
+        return None;
+    };
+    store.mailbox(destination).ok()?.map(|_| destination)
 }
 
 pub(crate) fn target_of(store: &Store, message: MessageId) -> Result<MessageTarget, Error> {

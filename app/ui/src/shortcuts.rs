@@ -11,7 +11,8 @@ use leptos::prelude::*;
 /// What a key press does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Command {
-    /// Presses the enabled button with `data-shortcut="<value>"`.
+    /// Presses the enabled button with `data-shortcut="<value>"`; one that acts on a single
+    /// message (`data-message`) only while that message is the open one.
     Press(&'static str),
     /// Focuses the element.
     Focus(&'static str),
@@ -319,7 +320,7 @@ fn switch_screen(ui: Ui, event: &web_sys::KeyboardEvent) -> bool {
 
 /// ⌘P prints, ⌘O opens the message in a window of its own, ⌘F and ⌘K go to the search box
 /// (Ctrl elsewhere), not while a dialog is open: true if the key press was one of them.
-fn command_letter(event: &web_sys::KeyboardEvent) -> bool {
+fn command_letter(ui: Ui, event: &web_sys::KeyboardEvent) -> bool {
     let held = event.meta_key() || event.ctrl_key();
     let (key, alt) = (event.key(), event.alt_key());
     let button = if is_print_key(&key, held, alt) {
@@ -332,7 +333,7 @@ fn command_letter(event: &web_sys::KeyboardEvent) -> bool {
     if let Some(button) = button {
         event.prevent_default();
         if !keys::dialog_open() {
-            keys::click_shortcut(button);
+            keys::click_shortcut_for(button, ui.message.get_untracked());
         }
         return true;
     }
@@ -366,7 +367,7 @@ pub(crate) fn handle(ui: Ui) {
             event.prevent_default();
             return;
         }
-        if command_letter(&event) {
+        if command_letter(ui, &event) {
             return;
         }
         if !keys::is_plain_shortcut(&event) {
@@ -377,7 +378,9 @@ pub(crate) fn handle(ui: Ui) {
                 ui.close_settings();
                 true
             }
-            Some(Command::Press(name)) => keys::click_shortcut(name),
+            Some(Command::Press(name)) => {
+                keys::click_shortcut_for(name, ui.message.get_untracked())
+            }
             Some(Command::Focus(selector)) => keys::focus(selector),
             Some(Command::Help) => {
                 ui.dialog().set(Some(Dialog::Shortcuts));

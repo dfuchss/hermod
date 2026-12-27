@@ -237,7 +237,7 @@ pub(crate) fn ContactEditor(editing: Editing) -> impl IntoView {
     };
     view! {
         <form class="form contact-editor" on:submit=save
-            on:keydown=move |event| if event.key() == "Escape" { event.prevent_default(); view.editing.set(None); }>
+            on:keydown=move |event| if event.key() == "Escape" && !crate::keys::is_composing(&event) { event.prevent_default(); view.editing.set(None); }>
             <h2 class="editor-title">{title}</h2>
             {id.is_none().then(|| view! { <BookChoice book=form.book /> })}
             <NameFields form />

@@ -336,8 +336,9 @@ fn not_seven_bit() -> Error {
 
 /// Submits the queued outgoing mail by SMTP, independent of IMAP: each sent message is then
 /// "sent" until its copy is in Sent ([`append_sent_copies`]; a POP3 account keeps it locally).
-/// Stops at the first transient failure; a message the SMTP server refuses for good is parked
-/// as failed mail and reported, never dropped.
+/// Stops at the first transient failure of the connection; mail the server only puts off stays
+/// queued without holding up the mail behind it (see [`send_queued_mail`]). A message the SMTP
+/// server refuses for good is parked as failed mail and reported, never dropped.
 pub(crate) async fn send_outbox<C: Connector>(context: &ActorContext<C>) -> Result<(), Error> {
     let result = send_queued_mail(context).await;
     if context.account.pop3().is_some() {
@@ -352,8 +353,11 @@ pub(crate) async fn send_outbox<C: Connector>(context: &ActorContext<C>) -> Resu
 pub(crate) const INTERRUPTED_SEND: &str = "Hermod stopped while sending this message, so it may \
      have been sent already; send it again only if the recipients did not get it";
 
-/// Submits the due queued mail, oldest first; stops at the first transient failure. Mail left
-/// "sending" by a crash is parked first: only the user may send it again.
+/// Submits the due queued mail, oldest first; stops at the first transient failure, unless the
+/// server put off only that message ([`Error::MailDeferred`]): it is queued again and tried
+/// once per run, the mail behind it goes on, and the run still ends with that error, as a
+/// retry is due. Mail left "sending" by a crash is parked first: only the user may send it
+/// again.
 async fn send_queued_mail<C: Connector>(context: &ActorContext<C>) -> Result<(), Error> {
     let account = context.account.id.clone();
     // Only this task sends for the account, one mail at a time: nothing is in flight now.
@@ -367,12 +371,17 @@ async fn send_queued_mail<C: Connector>(context: &ActorContext<C>) -> Result<(),
             error: INTERRUPTED_SEND.to_owned(),
         });
     }
+    let mut deferred: Vec<i64> = Vec::new();
+    let mut outcome = Ok(());
     loop {
         let account = context.account.id.clone();
+        let tried = deferred.clone();
         let Some((entry, raw)) = context
             .store
             .run(move |store| {
-                let Some(entry) = store.claim_due_outgoing(&account, now_millis())? else {
+                let Some(entry) =
+                    store.claim_due_outgoing_except(&account, now_millis(), &tried)?
+                else {
                     return Ok(None);
                 };
                 let raw = store.outgoing_raw(entry.id);
@@ -380,7 +389,7 @@ async fn send_queued_mail<C: Connector>(context: &ActorContext<C>) -> Result<(),
             })
             .await?
         else {
-            return Ok(());
+            return outcome;
         };
         let id = entry.id;
         let result = match raw {
@@ -389,24 +398,28 @@ async fn send_queued_mail<C: Connector>(context: &ActorContext<C>) -> Result<(),
         };
         match result {
             Err(error) if error.is_transient() && !is_damaged(&error) => {
-                // Not taken by the server: queued again for the next try.
-                context
-                    .store
-                    .run(move |store| {
-                        store.set_outgoing_state(
-                            id,
-                            OutboxState::Sending,
-                            OutboxState::Queued,
-                            None,
-                        )
-                    })
-                    .await?;
-                return Err(error);
+                queue_again(context, id).await?;
+                if !matches!(error, Error::MailDeferred(_)) {
+                    return Err(error);
+                }
+                deferred.push(id);
+                outcome = Err(error);
             }
             Err(error) => park(context, id, &error.to_string()).await?,
             Ok(submitted) => record_sent(context, submitted).await?,
         }
     }
+}
+
+/// Queues mail again that the server did not take, for the next try.
+async fn queue_again<C: Connector>(context: &ActorContext<C>, id: i64) -> Result<(), Error> {
+    context
+        .store
+        .run(move |store| {
+            store.set_outgoing_state(id, OutboxState::Sending, OutboxState::Queued, None)
+        })
+        .await
+        .map(drop)
 }
 
 fn is_damaged(error: &Error) -> bool {

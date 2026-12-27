@@ -27,18 +27,20 @@ crate::tauri::commands! {
     fn update_dav_account(account: &NewDavAccount, discard_waiting: bool) -> AddedDavAccount;
 }
 
-/// Runs an account change; reloads the accounts and closes the dialog, or shows the error.
+/// Runs an account change; reloads the accounts, says `saved` and closes the dialog, or shows
+/// the error.
 pub(crate) fn run_account_change(
     ui: Ui,
     error: RwSignal<Option<String>>,
     done: impl Fn() + Copy + 'static,
+    saved: String,
     change: impl std::future::Future<Output = Result<(), String>> + 'static,
 ) {
     leptos::task::spawn_local(async move {
         match change.await {
             Ok(()) => {
                 ui.load_accounts().await;
-                ui.notify(NoticeKind::Info, "Account saved");
+                ui.notify(NoticeKind::Info, saved);
                 done();
             }
             Err(message) => {
@@ -123,10 +125,10 @@ pub(crate) fn EditAccount(
                 return;
             }
         };
-        let account_name = account_name.clone();
-        run_account_change(ui, error, done, async move {
+        let save_calendar = invitations.save(account_name.clone());
+        run_account_change(ui, error, done, "Account saved".to_owned(), async move {
             update_account(&account).await.map(drop)?;
-            invitations.save(&account_name).await
+            save_calendar.await
         });
     };
     view! {
@@ -191,7 +193,8 @@ pub(crate) fn EditDavAccount(
             invitations_by: offered(&url.get_untracked(), invitations_by.get_untracked()),
             ..original.get_value()
         };
-        run_account_change(ui, error, done, update_dav(ui, account, discard_waiting));
+        let change = update_dav(ui, account, discard_waiting);
+        run_account_change(ui, error, done, "Account saved".to_owned(), change);
     };
     let submit = move |event: leptos::ev::SubmitEvent| {
         event.prevent_default();

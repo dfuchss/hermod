@@ -37,7 +37,7 @@ Both update themselves from the releases (About Hermod) when they run from a fol
 |---|---|
 | Accounts and preferences | `~/.config/org.fuchss.hermod/accounts.toml` (`$XDG_CONFIG_HOME`) |
 | Mail store | `~/.local/share/org.fuchss.hermod/` (`$XDG_DATA_HOME`) |
-| Passwords | the Secret Service (GNOME Keyring, KWallet), service `org.fuchss.hermod`; without one, Hermod asks once per session |
+| Passwords | the Secret Service (GNOME Keyring, KWallet), service `org.fuchss.hermod.secrets`, one entry for all accounts; without one, Hermod asks once per session |
 
 ## Desktop integration
 
@@ -53,7 +53,7 @@ On KDE Plasma (Wayland) the window follows the system's light or dark theme, sca
 
 ## Passwords
 
-Hermod stores passwords in the Secret Service: GNOME Keyring, or KWallet through its Secret Service (`ksecretd`), where the entry is labelled `keyring:<account>@org.fuchss.hermod`. If neither runs, it asks once per session.
+Hermod stores passwords in the Secret Service: GNOME Keyring, or KWallet through its Secret Service (`ksecretd`), where the entry is labelled `keyring:passwords@org.fuchss.hermod.secrets`. If neither runs, it asks once per session.
 
 ## GnuPG
 

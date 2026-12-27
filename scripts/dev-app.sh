@@ -7,13 +7,13 @@
 #   scripts/dev-app.sh --setup    set up only, and check every account with Hermod's engine
 #   scripts/dev-app.sh --fresh    forget the app's state first, then set up and start
 #   scripts/dev-app.sh --env      print the environment that points any Hermod build here
-#   scripts/dev-app.sh --clean    remove the app directory and the keychain entries
+#   scripts/dev-app.sh --clean    remove the app directory and its keychain entry
 #
 # Accounts (ids prefixed dev-): dev-alice and dev-bob (IMAP), dev-carol (POP3), dev-dave (IMAP
 # with a wrong password in the keychain), dev-cloud (Nextcloud) and dev-radicale (DAV). They
 # use `security = "insecure-plain-loopback"`: plain connections, to this computer only. Their
-# fictional passwords go into the macOS keychain (service org.fuchss.hermod, account = id,
-# readable without a prompt); elsewhere the app asks for them (scripts/dev-common.sh).
+# fictional passwords go into one entry of the macOS keychain (service
+# org.fuchss.hermod.secrets); elsewhere the app asks for them (scripts/dev-common.sh).
 #
 # Quit a running Hermod first: the app runs as a single instance.
 set -euo pipefail
@@ -25,7 +25,7 @@ APP_DIR="$HERMOD_DEV_DIR/app"
 export HERMOD_CONFIG="$APP_DIR/accounts.toml"
 export HERMOD_DATA_DIR="$APP_DIR/data"
 export GNUPGHOME="$APP_DIR/gnupg"
-KEYRING_SERVICE=org.fuchss.hermod
+KEYRING_SERVICE=org.fuchss.hermod.secrets
 IDS=(dev-alice dev-bob dev-carol dev-dave dev-cloud dev-radicale)
 
 password_of() {
@@ -86,28 +86,37 @@ EOF
     } >"$HERMOD_CONFIG"
 }
 
+# The user name of the accounts file's keychain entry, as the engine names it
+# (crates/engine/src/secrets.rs): its absolute path with the links of its folder resolved.
+keychain_account() {
+    local folder
+    folder=$(cd "$APP_DIR" 2>/dev/null && pwd -P) || folder=$APP_DIR
+    echo "passwords:$folder/accounts.toml"
+}
+
 keychain() {
     if [ "$(uname -s)" != Darwin ]; then
         dev_say "no macOS keychain: the app asks for the passwords (scripts/dev-common.sh)"
-        return 0
+        return
     fi
-    local id
+    # One entry with all passwords as JSON; the fictional ones need no escaping.
+    local id passwords=""
     for id in "${IDS[@]}"; do
-        # -U replaces an existing entry; -A lets the debug build read it without a prompt.
-        security add-generic-password -U -A -s "$KEYRING_SERVICE" -a "$id" \
-            -l "Hermod dev test ($id)" -w "$(password_of "$id")"
+        passwords+="${passwords:+,}\"$id\":\"$(password_of "$id")\""
     done
+    # -U replaces an existing entry; -A lets the debug build read it without a prompt.
+    security add-generic-password -U -A -s "$KEYRING_SERVICE" -a "$(keychain_account)" \
+        -l "Hermod dev test" -w "{$passwords}"
 }
 
 clean() {
+    local account
+    account=$(keychain_account)
     rm -rf "$APP_DIR"
     if [ "$(uname -s)" = Darwin ]; then
-        local id
-        for id in "${IDS[@]}"; do
-            security delete-generic-password -s "$KEYRING_SERVICE" -a "$id" >/dev/null 2>&1 || true
-        done
+        security delete-generic-password -s "$KEYRING_SERVICE" -a "$account" >/dev/null 2>&1 || true
     fi
-    dev_say "removed $APP_DIR and the keychain entries ${IDS[*]}"
+    dev_say "removed $APP_DIR and its keychain entry"
 }
 
 setup() {
@@ -145,12 +154,12 @@ Created (all fictional, local test servers only):
   $HERMOD_CONFIG     accounts (HERMOD_CONFIG)
   $HERMOD_DATA_DIR             offline store (HERMOD_DATA_DIR)
   $GNUPGHOME            GnuPG home (GNUPGHOME): alice's secret key, bob's key, S/MIME test root
-  macOS keychain: service $KEYRING_SERVICE, accounts ${IDS[*]}
+  macOS keychain: service $KEYRING_SERVICE, account $(keychain_account)
   (dev-dave holds a wrong password on purpose; its real one is $DEV_DAVE_PASSWORD)
 Clean up:
-  scripts/dev-app.sh --clean       the app directory and the keychain entries, i.e.
+  scripts/dev-app.sh --clean       the app directory and its keychain entry, i.e.
       rm -rf $APP_DIR
-      security delete-generic-password -s $KEYRING_SERVICE -a <id>   for each id above
+      security delete-generic-password -s $KEYRING_SERVICE -a "$(keychain_account)"
   scripts/dev-servers.sh stop      (or reset); then colima stop
   everything: scripts/dev-app.sh --clean; docker rm -f -v \$(docker ps -aq --filter label=$DEV_LABEL); rm -rf $HERMOD_DEV_DIR
 EOF

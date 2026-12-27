@@ -319,7 +319,8 @@ test('offline indicator, queued changes and the toast stack', async ({ app }) =>
     kind: 'connection-changed', account: 'Work', state: 'offline', retry_seconds: 30,
   }));
   const header = page.getByRole('navigation', { name: 'Accounts and mailboxes' })
-    .getByRole('button', { name: /Work$/ });
+    // The header's name is the connection's state, the account, then any queued changes.
+    .getByRole('button', { name: /^(Online|Offline|Connecting…|Not connected yet|Password rejected)\s*Work(?![a-z])/ });
   await expect(header).toHaveAccessibleName(/Offline/);
   await shoot(page, 'status-offline');
 

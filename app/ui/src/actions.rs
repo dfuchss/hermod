@@ -1,6 +1,8 @@
 //! The action surfaces: the reader toolbar for one message, the bulk bar over the list and the
 //! summary in the reader for several, the move dialog and the question before deleting for
-//! good. Buttons carry `data-shortcut`, so the keyboard reaches the same behaviour.
+//! good. Buttons carry `data-shortcut`, so the keyboard reaches the same behaviour; those that
+//! act on the message shown (not on the selection) also `data-message`, so a key pressed while
+//! the next message loads does not act on the last one.
 
 use crate::api;
 use crate::dialog::Modal;
@@ -61,6 +63,24 @@ impl OpenMessage {
             .with(|flags| flags.iter().any(|known| known == flag))
     }
 
+    /// What the read button does now.
+    fn read_label(self) -> &'static str {
+        if self.has(SEEN) {
+            "Mark as unread"
+        } else {
+            "Mark as read"
+        }
+    }
+
+    /// What the flag button does now.
+    fn flag_label(self) -> &'static str {
+        if self.has(FLAGGED) {
+            "Remove flag"
+        } else {
+            "Flag"
+        }
+    }
+
     /// Sets or clears a flag; with `feedback`, a toast confirms it and offers Undo.
     pub(crate) fn set_flag(self, ui: Ui, flag: &'static str, set: bool, feedback: bool) {
         self.flags.update(|flags| {
@@ -103,20 +123,8 @@ pub(crate) fn MessageActions(
     let targets = move || triage::selected_or(ui, Some(open.id));
     let toggle = move |flag: &'static str| open.set_flag(ui, flag, !open.has(flag), true);
     // The name of a button is its label; its hint adds the key (and is read as its description).
-    let read_label = move || {
-        if open.has(SEEN) {
-            "Mark as unread"
-        } else {
-            "Mark as read"
-        }
-    };
-    let flag_label = move || {
-        if open.has(FLAGGED) {
-            "Remove flag"
-        } else {
-            "Flag"
-        }
-    };
+    let read_label = move || open.read_label();
+    let flag_label = move || open.flag_label();
     view! {
         <div class="reader-toolbar" role="toolbar" aria-label="Message actions">
             <ReplyButtons id=open.id />
@@ -127,6 +135,7 @@ pub(crate) fn MessageActions(
                     aria-label=read_label
                     data-tooltip=move || format!("{}  U", read_label())
                     data-shortcut="u"
+                    data-message=open.id
                     aria-pressed=move || (!open.has(SEEN)).to_string()
                     on:click=move |_| toggle(SEEN)
                 >
@@ -137,6 +146,7 @@ pub(crate) fn MessageActions(
                     aria-label=flag_label
                     data-tooltip=move || format!("{}  S", flag_label())
                     data-shortcut="s"
+                    data-message=open.id
                     aria-pressed=move || open.has(FLAGGED).to_string()
                     on:click=move |_| toggle(FLAGGED)
                 >
@@ -157,7 +167,7 @@ pub(crate) fn MessageActions(
             {(!in_window).then(|| view! { <OpenWindowButton id=open.id /> })}
             <SourceButton id=open.id />
             <SaveButton id=open.id />
-            <PrintButton print />
+            <PrintButton id=open.id print />
         </div>
     }
 }
@@ -173,6 +183,7 @@ fn OpenWindowButton(id: i64) -> impl IntoView {
             data-tooltip=format!("Open in new window  {}", keys::label("Mod+O"))
             aria-keyshortcuts="Meta+O Control+O"
             data-shortcut="open-window"
+            data-message=id
             on:click=move |_| crate::message_window::open(ui, id)
         >
             <Icon icon=icondata::LuAppWindow />
@@ -272,7 +283,7 @@ fn SourceButton(id: i64) -> impl IntoView {
 
 /// Prints the open message (⌘P on macOS, Ctrl+P elsewhere, press it).
 #[component]
-fn PrintButton(print: Callback<()>) -> impl IntoView {
+fn PrintButton(id: i64, print: Callback<()>) -> impl IntoView {
     view! {
         <button
             class="icon-button"
@@ -280,6 +291,7 @@ fn PrintButton(print: Callback<()>) -> impl IntoView {
             data-tooltip=format!("Print  {}", keys::label("Mod+P"))
             aria-keyshortcuts="Meta+P Control+P"
             data-shortcut="print"
+            data-message=id
             on:click=move |_| print.run(())
         >
             <Icon icon=icondata::LuPrinter />
@@ -300,13 +312,13 @@ fn ReplyButtons(id: i64) -> impl IntoView {
     };
     view! {
         <div class="toolbar-group">
-            <button class="icon-button" aria-label="Reply" data-tooltip="Reply  R" data-shortcut="r" on:click=move |_| reply(ReplyKind::Reply)>
+            <button class="icon-button" aria-label="Reply" data-tooltip="Reply  R" data-shortcut="r" data-message=id on:click=move |_| reply(ReplyKind::Reply)>
                 <Icon icon=icondata::LuReply />
             </button>
-            <button class="icon-button" aria-label="Reply all" data-tooltip=format!("Reply all  {}", keys::label("Shift+R")) data-shortcut="R" on:click=move |_| reply(ReplyKind::ReplyAll)>
+            <button class="icon-button" aria-label="Reply all" data-tooltip=format!("Reply all  {}", keys::label("Shift+R")) data-shortcut="R" data-message=id on:click=move |_| reply(ReplyKind::ReplyAll)>
                 <Icon icon=icondata::LuReplyAll />
             </button>
-            <button class="icon-button" aria-label="Forward" data-tooltip="Forward  F" data-shortcut="f" on:click=move |_| reply(ReplyKind::Forward)>
+            <button class="icon-button" aria-label="Forward" data-tooltip="Forward  F" data-shortcut="f" data-message=id on:click=move |_| reply(ReplyKind::Forward)>
                 <Icon icon=icondata::LuForward />
             </button>
         </div>

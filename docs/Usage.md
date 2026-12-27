@@ -6,7 +6,7 @@ The sidebar footer shows whether your accounts are up to date, with **Sync now**
 
 ## First start and help
 
-On the first start, with no account yet, a short intro opens: add your account, make Hermod the app for `mailto:` links, and the main keyboard shortcuts. **Skip** or **Done** closes it for good (it is remembered in the accounts file); **Help → Intro tour** shows it again.
+On the first start, with no account yet, a short intro opens: add your account, make Hermod the app for `mailto:` links, and the main keyboard shortcuts. **Skip** or **Done** closes it for good (it is remembered in the accounts file); **Help → Intro tour** shows it again, and so does **Take the intro tour** on the welcome page.
 
 The **Help** menu in the sidebar footer has **Keyboard shortcuts** (also `?`), **Documentation** (opens these pages in your browser, after the usual confirmation of the address), **Intro tour** and **About Hermod** (version and license).
 
@@ -21,6 +21,7 @@ Without an account Hermod shows a welcome page and the intro; later, accounts ar
    4. a probe of `imap.`/`mail.<domain>` on port 993 and `smtp.<domain>` on 465 and 587, then of the domain's first two mail exchangers on the same ports (TLS handshake with a valid certificate and greeting only, no login). The mail exchanger helps hosted domains whose own names carry only the hoster's certificate: it is offered as a server outside your domain, to be confirmed.
 2. Check the settings. Servers outside your address's domain are listed, and you must confirm that you trust them before the account is saved: a forged autoconfig file must not get your password quietly. Providers that only offer OAuth2 (for example Gmail without an app password) cannot be added yet.
 3. Enter the password. It goes to the system keychain, never into a file.
+4. **Add account** logs in to the incoming and then to the sending server first. If a login fails, nothing is saved: the form stays open and names the server, so you can correct the settings, or choose **Add without checking** (for a server that is down right now). Closing the dialog during the check calls it off.
 
 The account is named after your address by default; you can change the name in the form. Names are unique: a second account for the same address (say IMAP and POP3) needs a different name.
 
@@ -28,7 +29,7 @@ The account is named after your address by default; you can change the name in t
 
 If the autoconfig file also names a CardDAV or CalDAV server, the DAV form opens prefilled after the mail account is saved.
 
-Accounts are edited and removed in Settings → Accounts. Changing a server outside the sender domain needs the same confirmation, and a new host or user name needs the password again. Removing an account deletes its local mail, its queued changes and its keychain entry. A large account (tens of thousands of messages) takes a while: the dialog shows how many messages and mail files are deleted so far, and the rest of Hermod stays usable meanwhile. The account leaves `accounts.toml` first; if Hermod is stopped midway, the account is gone from the lists and only unlisted leftovers of its data remain (mail files nothing refers to are swept at the next start).
+Accounts are edited and removed in Settings → Accounts. Changing a server outside the sender domain needs the same confirmation, and a new host or user name needs the password again. Removing an account deletes its local mail, its queued changes and its password in the keychain. A large account (tens of thousands of messages) takes a while: the dialog shows how many messages and mail files are deleted so far, and the rest of Hermod stays usable meanwhile. The account leaves `accounts.toml` first; if Hermod is stopped midway, the account is gone from the lists and only unlisted leftovers of its data remain (mail files nothing refers to are swept at the next start).
 
 ## IMAP and POP3
 

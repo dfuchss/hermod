@@ -56,13 +56,14 @@ impl Suggester {
         }
         leptos::task::spawn_local(async move {
             gloo_timers::future::TimeoutFuture::new(DEBOUNCE_MS).await;
-            if self.generation.get_value() != current {
+            // The field may be gone meanwhile (the event editor closed), its signals with it.
+            if self.generation.try_get_value() != Some(current) {
                 return;
             }
             let found = api::suggest_recipients(&query).await.unwrap_or_default();
-            if self.generation.get_value() == current {
-                self.highlighted.set(0);
-                self.suggestions.set(found);
+            if self.generation.try_get_value() == Some(current) {
+                let _ = self.highlighted.try_set(0);
+                let _ = self.suggestions.try_set(found);
             }
         });
     }

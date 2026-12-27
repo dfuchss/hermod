@@ -1,7 +1,8 @@
 //! The DAV actor's replay of the waiting changes to contacts and events (see `dav_queue.rs`):
 //! in order, each guarded by its version; a change the server does not take is parked for
-//! the user and holds back later changes of the same item, while the others go on. Going
-//! offline (or a refused login) ends the replay; the changes wait for the next one.
+//! the user and holds back later changes of the same item, while the others go on. So does a
+//! change the server fails on (e.g. 500), but it waits for the next replay. Going offline (or
+//! a refused login) ends the replay; the changes wait for the next one.
 
 use crate::calendar::{self, DiscoveredCalendars};
 use crate::connector::Connector;
@@ -22,8 +23,33 @@ pub(crate) struct Backends<'actor, C: Connector> {
     pub(crate) context: &'actor DavContext<C>,
 }
 
-/// Replays the account's waiting changes; returns how many reached the server.
-pub(crate) async fn replay<C: Connector>(backends: Backends<'_, C>) -> Result<u32, Error> {
+/// What a replay did that went through all waiting changes.
+#[derive(Debug, Default)]
+pub(crate) struct Replayed {
+    /// How many changes reached the server.
+    saved: u32,
+    /// The first change the server failed on, and why; it still waits.
+    failed: Option<Error>,
+}
+
+impl Replayed {
+    /// How many changes reached the server; an error if it failed on one.
+    pub(crate) fn into_result(self) -> Result<u32, Error> {
+        self.failed.map_or(Ok(self.saved), Err)
+    }
+}
+
+/// What became of one change.
+enum Outcome {
+    Done,
+    /// The server did not take it: it is parked with the problem.
+    Refused(dav_queue::Problem),
+    /// The server failed on it, and why.
+    Failed(String),
+}
+
+/// Replays the account's waiting changes; an error if the replay ended early.
+pub(crate) async fn replay<C: Connector>(backends: Backends<'_, C>) -> Result<Replayed, Error> {
     let context = backends.context;
     let account = context.account.id.clone();
     let changes = context
@@ -31,7 +57,7 @@ pub(crate) async fn replay<C: Connector>(backends: Backends<'_, C>) -> Result<u3
         .try_run(move |store| dav_queue::queued(store, &account))
         .await?;
     let mut held: HashSet<Item> = HashSet::new();
-    let mut saved = 0_u32;
+    let mut replayed = Replayed::default();
     let mut backends = backends;
     for (operation, change, payload) in changes {
         let item = change.item();
@@ -43,7 +69,7 @@ pub(crate) async fn replay<C: Connector>(backends: Backends<'_, C>) -> Result<u3
             continue;
         };
         match replay_one(&mut backends, &operation, change, &payload).await? {
-            Some(problem) => {
+            Outcome::Refused(problem) => {
                 held.insert(item);
                 let parked = operation.clone();
                 context
@@ -55,16 +81,26 @@ pub(crate) async fn replay<C: Connector>(backends: Backends<'_, C>) -> Result<u3
                     title: payload.title,
                 });
             }
-            None => saved += 1,
+            Outcome::Failed(reason) => {
+                held.insert(item);
+                replayed.failed.get_or_insert_with(|| {
+                    Error::DavChange(format!(
+                        "the change of “{}” is not on the server yet and will be tried again: \
+                         {reason}",
+                        payload.title
+                    ))
+                });
+            }
+            Outcome::Done => replayed.saved += 1,
         }
     }
-    if saved > 0 {
+    if replayed.saved > 0 {
         context.emit(EngineEvent::DavChangesSaved {
             account: context.account_name(),
-            saved,
+            saved: replayed.saved,
         });
     }
-    Ok(saved)
+    Ok(replayed)
 }
 
 /// The change with its payload, if it may be sent now: a moved item's deletion waits until the
@@ -90,23 +126,25 @@ async fn ready<C: Connector>(
     })
 }
 
-/// Sends one change; returns the problem to park it with, if the server did not take it.
+/// Sends one change; one that is done leaves the queue.
 async fn replay_one<C: Connector>(
     backends: &mut Backends<'_, C>,
     operation: &QueuedOperation,
     change: Change,
     payload: &Payload,
-) -> Result<Option<dav_queue::Problem>, Error> {
+) -> Result<Outcome, Error> {
     let pushed = match change {
         Change::Save(item) => replay_save(backends, operation, item).await?,
         Change::Delete(item) => replay_delete(backends, item, payload).await?,
     };
     match pushed {
-        Some(Pushed::Problem(problem)) => Ok(Some(problem)),
+        Some(Pushed::Problem(problem)) => Ok(Outcome::Refused(problem)),
+        Some(Pushed::Failed(reason)) => Ok(Outcome::Failed(reason)),
         // Saved: `replay_save` has settled it.
-        Some(Pushed::Saved(_)) => Ok(None),
+        Some(Pushed::Saved(_)) => Ok(Outcome::Done),
         Some(Pushed::Deleted) | None => {
-            drop_change(&backends.context.store, operation, change).await
+            drop_change(&backends.context.store, operation, change).await?;
+            Ok(Outcome::Done)
         }
     }
 }
@@ -182,10 +220,9 @@ async fn drop_change(
     store: &StoreHandle,
     operation: &QueuedOperation,
     change: Change,
-) -> Result<Option<dav_queue::Problem>, Error> {
+) -> Result<(), Error> {
     let id = operation.id;
     store
         .try_run(move |store| dav_queue::finish_change(store, id, change))
-        .await?;
-    Ok(None)
+        .await
 }

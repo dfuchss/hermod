@@ -732,6 +732,7 @@ select:disabled { opacity: .55; cursor: default; }
 .welcome p { max-width: 46ch; font-size: var(--text-base); color: var(--text-secondary); line-height: var(--leading-body); }
 .welcome .welcome-actions { margin-top: var(--space-3); display: flex; gap: var(--space-2); }
 .welcome .welcome-actions button { height: 38px; padding: 0 var(--space-5); font-size: var(--text-base); }
+.welcome .welcome-tour { font-size: var(--text-sm); }
 .welcome .welcome-note { max-width: none; margin-top: var(--space-6); font-size: var(--text-sm); color: var(--text-tertiary); display: flex; align-items: center; gap: 6px; }
 .welcome .welcome-note svg { width: 14px; height: 14px; }
 
@@ -1932,7 +1933,7 @@ button.status-badge:hover:not(:disabled), button.status-badge:active:not(:disabl
 .week-grid { position: relative; height: calc(24 * var(--hour-h)); }
 .week-hours { position: relative; }
 .week-hour {
-  position: absolute; right: var(--space-2); transform: translateY(-50%);
+  position: absolute; right: var(--space-2); transform: translateY(-50%); white-space: nowrap;
   color: var(--text-tertiary); font-size: var(--text-xs);
 }
 /* The day's full height of its own: WebKit does not stretch a grid item again when its
@@ -2153,7 +2154,7 @@ button.ghost.armed { background: var(--danger-soft); color: var(--danger); }
 .attendee-status.accepted { background: var(--success-soft); color: var(--success); }
 .attendee-status.declined { background: var(--danger-soft); color: var(--danger); }
 .attendee-status.tentative { background: var(--warning-soft); color: var(--warning); }
-.banner.send-confirm { margin-top: 0; }
+.banner.send-confirm, .banner.scope-confirm { margin-top: 0; }
 
 /* Contacts */
 .contacts {

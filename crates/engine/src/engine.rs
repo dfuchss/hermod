@@ -311,15 +311,22 @@ impl<C: Connector> Engine<C> {
             .collect()
     }
 
+    /// Fails if a new account cannot be called `id`, because a mail or DAV account (or the
+    /// Local address book) is.
+    pub fn check_new_id(&self, id: &AccountId) -> Result<(), Error> {
+        if crate::local_contacts::is_local(id)
+            || self.account(id).is_ok()
+            || self.dav_account(id).is_ok()
+        {
+            return Err(Error::DuplicateAccount(id.to_string()));
+        }
+        Ok(())
+    }
+
     /// Adds an account while running, and to the accounts file if the engine has one.
     pub async fn add_account(&self, account: AccountConfig) -> Result<(), Error> {
         let _lifecycle = self.lifecycle.lock().await;
-        if crate::local_contacts::is_local(&account.id)
-            || self.account(&account.id).is_ok()
-            || self.dav_account(&account.id).is_ok()
-        {
-            return Err(Error::DuplicateAccount(account.id.to_string()));
-        }
+        self.check_new_id(&account.id)?;
         self.store.add_account(&account).await?;
         let id = account.id.clone();
         {

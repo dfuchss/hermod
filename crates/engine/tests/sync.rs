@@ -285,6 +285,50 @@ async fn missing_blob_is_fetched_again() {
     assert_eq!(server.downloaded_messages(), 2, "restored blob is reused");
 }
 
+/// An INBOX of 201 messages whose first sync broke off after the newest 200.
+async fn broken_first_sync(data_dir: &Path) -> (FakeServer, Engine<FakeConnector>) {
+    let server = FakeServer::new(CONDSTORE);
+    for number in 1..=201 {
+        server.deliver("INBOX", &mail(&format!("m{number}"), "text"));
+    }
+    server.break_after_downloads(200);
+    let engine = open_engine(&server, data_dir);
+    assert!(engine.sync(&account_id()).await.is_err());
+    assert_eq!(subjects(&engine, "INBOX").await[0], "m201");
+    (server, engine)
+}
+
+/// The UIDVALIDITY is known from the start of a mailbox's first sync, so a message it stored
+/// can be fetched again before the sync is done.
+#[tokio::test]
+async fn missing_blob_is_fetched_again_before_the_first_sync_is_done() {
+    let data_dir = TempDir::new().unwrap();
+    let (_server, engine) = broken_first_sync(data_dir.path()).await;
+    let id = MessageId(search_ids(&engine, "m201").await[0]);
+    delete_all_blobs(data_dir.path());
+
+    let message = engine.message(id).await.unwrap();
+
+    assert!(message.body_text.contains("text"));
+}
+
+/// Renumbered after its first sync broke off: what that sync stored is downloaded anew, as
+/// its UIDs name other messages now.
+#[tokio::test]
+async fn a_mailbox_renumbered_during_its_first_sync_starts_over() {
+    let data_dir = TempDir::new().unwrap();
+    let (server, engine) = broken_first_sync(data_dir.path()).await;
+    for uid in 1..=199 {
+        server.expunge("INBOX", Uid(uid));
+    }
+    server.renumber("INBOX", 7);
+
+    let counts = sync_inbox(&engine).await;
+
+    assert!(counts.reset);
+    assert_eq!(subjects(&engine, "INBOX").await, ["m201", "m200"]);
+}
+
 /// A damaged copy is replaced only by the same message: one the server put under its UID in
 /// the meantime (another Message-ID) is not taken.
 #[tokio::test]

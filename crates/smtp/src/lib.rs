@@ -1,4 +1,5 @@
-//! SMTP submission for Hermod, done with `lettre`'s SMTP connection.
+//! SMTP submission for Hermod, done with `lettre`'s SMTP connection over a TCP connection opened
+//! by `hermod_core::tcp`.
 //!
 //! [`send`] hands the message bytes to the server unchanged (a signed message must not be
 //! re-encoded); `lettre` only dot-stuffs them on the wire, which the server undoes. The
@@ -18,19 +19,23 @@
 //! gets only a short while: the message counts as sent either way. [`send_time_limit`] bounds
 //! the whole send.
 
+mod tls;
+
 use lettre::address::{Address, AddressError, Envelope};
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
-use lettre::transport::smtp::client::{AsyncSmtpConnection, TlsParameters};
+use lettre::transport::smtp::client::{AsyncSmtpConnection, AsyncTokioStream, TlsParameters};
 use lettre::transport::smtp::commands::{Data, Mail, Rcpt};
 use lettre::transport::smtp::extension::{ClientId, Extension, MailBodyParameter, MailParameter};
 use lettre::transport::smtp::response::Severity;
 use std::time::Duration;
+use tls::ImplicitTls;
+use tokio::net::TcpStream;
 
 /// How long one command may take, from sending it to the server's whole reply. STARTTLS with
 /// its handshake and new EHLO, and AUTH with all its rounds, count as one command.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long the TCP connect to one of the server's addresses may take.
+/// How long resolving the name and the TCP connect may take, over all of the server's addresses.
 const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long setting up the session may take: resolving the name, the TCP connect, TLS from the
@@ -102,6 +107,13 @@ pub enum SmtpError {
     Unsupported(&'static str),
     #[error("SMTP: {0}")]
     Smtp(#[from] lettre::transport::smtp::Error),
+    /// The server put this message off: a 4xx answer to MAIL, RCPT, DATA or the message.
+    #[error("SMTP: {0}")]
+    Deferred(lettre::transport::smtp::Error),
+    /// The connection could not be opened, or its TLS from the first byte not be set up (worded
+    /// like lettre's connection errors, which STARTTLS failures are).
+    #[error("SMTP: Connection error: {0}")]
+    Connect(#[from] std::io::Error),
     /// The connection broke (or the reply made no sense) after the whole message was handed
     /// over, before the server said whether it took it: it may have been sent.
     #[error(
@@ -131,12 +143,14 @@ impl SmtpError {
             // An interrupted send is never sent again automatically
             // ([`Self::may_have_been_sent`]), but trying again is up to the user.
             Self::Unreachable(_)
+            | Self::Deferred(_)
             | Self::UnexpectedReply(_)
             | Self::Interrupted(_)
             | Self::TimedOut(_) => false,
             Self::Smtp(error) => {
                 (error.is_permanent() && !self.refused_credentials()) || self.tls_failed()
             }
+            Self::Connect(_) => self.tls_failed(),
         }
     }
 
@@ -146,13 +160,27 @@ impl SmtpError {
         matches!(self, Self::Interrupted(_))
     }
 
-    /// Whether TLS could not be set up: an untrusted certificate, or no TLS at all. lettre
-    /// reports these as connection errors whose source is the `io::Error` tokio-rustls wraps
-    /// the rustls error in.
-    pub fn tls_failed(&self) -> bool {
-        let Self::Smtp(error) = self else {
-            return false;
+    /// Whether the server put off this message only (it was not taken; sending it later may
+    /// work), so other mail can be sent meanwhile. Not so for a failed connection or login, a
+    /// timeout, or a server that ends the session (421).
+    pub fn message_deferred(&self) -> bool {
+        matches!(self, Self::Deferred(_))
+    }
+
+    /// The error behind a failed connection and what caused it in turn. lettre wraps the
+    /// `io::Error` in one of its own.
+    fn connection_causes(&self) -> impl Iterator<Item = &(dyn std::error::Error + 'static)> {
+        let first: Option<&(dyn std::error::Error + 'static)> = match self {
+            Self::Smtp(error) => std::error::Error::source(error),
+            Self::Connect(error) => Some(error),
+            _ => None,
         };
+        std::iter::successors(first, |cause| cause.source())
+    }
+
+    /// Whether TLS could not be set up: an untrusted certificate, or no TLS at all.
+    /// tokio-rustls reports these as an `io::Error` wrapping the rustls error.
+    pub fn tls_failed(&self) -> bool {
         let is_rustls = |error: &(dyn std::error::Error + 'static)| {
             error.is::<tokio_rustls::rustls::Error>()
                 || error
@@ -162,23 +190,17 @@ impl SmtpError {
                         <dyn std::error::Error + Send + Sync>::is::<tokio_rustls::rustls::Error>,
                     )
         };
-        error.is_tls()
-            || std::iter::successors(std::error::Error::source(error), |source| source.source())
-                .any(is_rustls)
+        matches!(self, Self::Smtp(error) if error.is_tls())
+            || self.connection_causes().any(is_rustls)
     }
 
     /// Whether nobody listened at the address (nothing was sent).
     fn connection_refused(&self) -> bool {
-        let Self::Smtp(error) = self else {
-            return false;
-        };
-        std::iter::successors(std::error::Error::source(error), |source| source.source()).any(
-            |source| {
-                source
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
-            },
-        )
+        self.connection_causes().any(|cause| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
+        })
     }
 
     /// Whether the server refused the login (535, RFC 4954).
@@ -198,22 +220,37 @@ pub async fn send(
     raw_message: &[u8],
 ) -> Result<(), SmtpError> {
     let envelope = envelope(envelope_from, recipients)?;
-    if server.security == Security::InsecurePlainLoopback {
-        return send_plain_loopback(server, credentials, &envelope, raw_message).await;
-    }
-    let connection = connection(server, &server.host, credentials)?;
-    deliver(&connection, &envelope, raw_message).await
+    let session = open_session(server, credentials).await?;
+    hand_over(session, &envelope, raw_message).await
 }
 
-/// Sends without TLS once every address of the host is known to be a loopback address: the
-/// connection goes to the checked addresses as IP literals, one after the other while they
-/// refuse it, so the name is never resolved again (which could then point elsewhere).
-async fn send_plain_loopback(
+/// Logs in to `server` and out again without sending anything (each step has its own limit).
+pub async fn check_login(
     server: &SmtpServer,
     credentials: &SmtpCredentials,
-    envelope: &Envelope,
-    raw_message: &[u8],
 ) -> Result<(), SmtpError> {
+    quit(open_session(server, credentials).await?).await;
+    Ok(())
+}
+
+/// A logged-in session with `server`.
+async fn open_session(
+    server: &SmtpServer,
+    credentials: &SmtpCredentials,
+) -> Result<AsyncSmtpConnection, SmtpError> {
+    if server.security == Security::InsecurePlainLoopback {
+        return open_plain_loopback(server, credentials).await;
+    }
+    log_in(&connection(server, &server.host, credentials)?).await
+}
+
+/// Logs in without TLS once every address of the host is known to be a loopback address: the
+/// connection goes to the checked addresses as IP literals, one after the other while they
+/// refuse it, so the name is never resolved again (which could then point elsewhere).
+async fn open_plain_loopback(
+    server: &SmtpServer,
+    credentials: &SmtpCredentials,
+) -> Result<AsyncSmtpConnection, SmtpError> {
     let addresses = within(
         CONNECT_TIMEOUT,
         "resolving",
@@ -223,7 +260,7 @@ async fn send_plain_loopback(
     let mut outcome = Err(SmtpError::Unreachable(server.host.clone()));
     for address in addresses {
         let connection = connection(server, &address.ip().to_string(), credentials)?;
-        outcome = deliver(&connection, envelope, raw_message).await;
+        outcome = log_in(&connection).await;
         if !outcome.as_ref().is_err_and(SmtpError::connection_refused) {
             break;
         }
@@ -291,7 +328,7 @@ enum Encryption {
     /// Only with [`Security::InsecurePlainLoopback`] (and in tests).
     None,
     StartTls(TlsParameters),
-    Wrapper(TlsParameters),
+    Implicit(ImplicitTls),
 }
 
 /// Where and how to connect, and the login.
@@ -311,7 +348,7 @@ fn connection(
 ) -> Result<Connection, SmtpError> {
     let encryption = match server.security {
         Security::StartTls => Encryption::StartTls(tls_parameters(&server.host)?),
-        Security::ImplicitTls => Encryption::Wrapper(tls_parameters(&server.host)?),
+        Security::ImplicitTls => Encryption::Implicit(ImplicitTls::new(&server.host)?),
         Security::InsecurePlainLoopback => Encryption::None,
     };
     Ok(Connection {
@@ -325,8 +362,8 @@ fn connection(
     })
 }
 
-/// rustls with the platform verifier; with the test-only feature `test-roots`, it also trusts
-/// the roots of `hermod_core::test_roots`.
+/// For STARTTLS: rustls with the platform verifier; with the test-only feature `test-roots`, it
+/// also trusts the roots of `hermod_core::test_roots`.
 #[cfg(not(feature = "test-roots"))]
 fn tls_parameters(host: &str) -> Result<TlsParameters, SmtpError> {
     Ok(TlsParameters::new_rustls(host.to_owned())?)
@@ -342,50 +379,75 @@ fn tls_parameters(host: &str) -> Result<TlsParameters, SmtpError> {
     Ok(builder.build_rustls()?)
 }
 
-/// Connects, logs in and sends one message; the connection is closed in any case.
-async fn deliver(
-    connection: &Connection,
+/// Connects and logs in.
+async fn log_in(connection: &Connection) -> Result<AsyncSmtpConnection, SmtpError> {
+    let mut session = connect(connection).await?;
+    if let Some(credentials) = &connection.credentials {
+        let login = session.auth(&[Mechanism::Plain, Mechanism::Login], credentials);
+        within(COMMAND_TIMEOUT, "login", login).await?;
+    }
+    Ok(session)
+}
+
+/// Sends one message over a logged-in session; the connection is closed in any case. After a
+/// failure it is dropped as it is: QUIT could only wait for the timeout.
+async fn hand_over(
+    mut session: AsyncSmtpConnection,
     envelope: &Envelope,
     raw_message: &[u8],
 ) -> Result<(), SmtpError> {
-    let mut session = connect(connection).await?;
-    let result = match &connection.credentials {
-        Some(credentials) => within(
-            COMMAND_TIMEOUT,
-            "login",
-            session.auth(&[Mechanism::Plain, Mechanism::Login], credentials),
-        )
+    transaction(&mut session, envelope, raw_message)
         .await
-        .map(drop),
-        None => Ok(()),
-    };
-    let result = match result {
-        Ok(()) => transaction(&mut session, envelope, raw_message).await,
-        Err(error) => Err(error),
-    };
-    // A broken connection is dropped as it is: QUIT could only wait for the timeout. After a
-    // send, QUIT gets a short while, then the connection is closed all the same.
-    if result.is_ok() {
-        let _ = tokio::time::timeout(QUIT_TIMEOUT, session.abort()).await;
+        .map_err(about_message)?;
+    quit(session).await;
+    Ok(())
+}
+
+/// The `error` of a transaction, told apart as [`SmtpError::Deferred`] if the server answered
+/// it 4xx, except 421: the server then closes the connection, whatever the message
+/// (RFC 5321, 3.8).
+fn about_message(error: SmtpError) -> SmtpError {
+    match error {
+        SmtpError::Smtp(error)
+            if error.is_transient()
+                && error.status().is_some_and(|code| code.to_string() != "421") =>
+        {
+            SmtpError::Deferred(error)
+        }
+        error => error,
     }
-    result
+}
+
+/// Ends a session that did its work: QUIT gets a short while, then the connection is closed
+/// all the same.
+async fn quit(mut session: AsyncSmtpConnection) {
+    let _ = tokio::time::timeout(QUIT_TIMEOUT, session.abort()).await;
+}
+
+/// Opens the TCP connection, without Nagle's algorithm: it would hold back the end of a message
+/// until the server acknowledged the rest.
+async fn connect_tcp(host: &str, port: u16) -> std::io::Result<TcpStream> {
+    let connecting = hermod_core::tcp::connect((host, port));
+    let tcp = tokio::time::timeout(TCP_CONNECT_TIMEOUT, connecting)
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connection timed out"))??;
+    tcp.set_nodelay(true)?;
+    Ok(tcp)
 }
 
 /// The SMTP session, TLS set up as `connection` asks (STARTTLS must succeed).
 async fn connect(connection: &Connection) -> Result<AsyncSmtpConnection, SmtpError> {
     let hello = ClientId::default();
-    let wrapper = match &connection.encryption {
-        Encryption::Wrapper(parameters) => Some(parameters.clone()),
-        Encryption::None | Encryption::StartTls(_) => None,
+    let setup = async {
+        let tcp = connect_tcp(&connection.host, connection.port).await?;
+        let stream: Box<dyn AsyncTokioStream> = match &connection.encryption {
+            Encryption::Implicit(tls) => Box::new(tls.handshake(tcp).await?),
+            Encryption::None | Encryption::StartTls(_) => Box::new(tcp),
+        };
+        AsyncSmtpConnection::connect_with_transport(stream, &hello)
+            .await
+            .map_err(SmtpError::from)
     };
-    let address = (connection.host.as_str(), connection.port);
-    let setup = AsyncSmtpConnection::connect_tokio1(
-        address,
-        Some(TCP_CONNECT_TIMEOUT),
-        &hello,
-        wrapper,
-        None,
-    );
     let mut session = within(CONNECT_TIMEOUT, "connecting", setup).await?;
     if let Encryption::StartTls(parameters) = &connection.encryption {
         let upgrade = session.starttls(parameters.clone(), &hello);

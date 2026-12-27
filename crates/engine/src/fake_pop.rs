@@ -193,33 +193,51 @@ impl FakePopServer {
         self.state().refused = Some(uidl.to_owned());
     }
 
+    /// Logs in with `password` and out again, without asking or telling the password source.
+    pub(crate) fn check_password(&self, password: &str) -> Result<(), PopError> {
+        self.reach()?;
+        let expected = self.state().password.clone();
+        self.log_in(expected.is_none_or(|(expected, _)| expected == password))
+            .map(drop)
+    }
+
+    /// Fails like a network error while the server is offline.
+    fn reach(&self) -> Result<(), PopError> {
+        if self.state().offline {
+            let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+            return Err(PopError::Io(refused));
+        }
+        Ok(())
+    }
+
+    /// The server's answer to a login whose password is right (`accepted`) or not.
+    fn log_in(&self, accepted: bool) -> Result<FakePopSession, PopError> {
+        let in_use = {
+            let mut state = self.state();
+            state.logins += 1;
+            state.in_use
+        };
+        if !accepted {
+            Err(PopError::AuthenticationFailed(
+                "[AUTH] wrong password".to_owned(),
+            ))
+        } else if in_use {
+            Err(PopError::MailboxInUse("[IN-USE] locked".to_owned()))
+        } else {
+            Ok(self.session())
+        }
+    }
+
     /// A logged-in session, as the connector of `account` would open it.
     pub async fn connect(&self, account: &AccountConfig) -> Result<FakePopSession, Error> {
-        let (offline, in_use, password) = {
-            let state = self.state();
-            (state.offline, state.in_use, state.password.clone())
-        };
-        if offline {
-            let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
-            return Err(PopError::Io(refused).into());
-        }
-        let login = |accepted: bool| {
-            self.state().logins += 1;
-            if !accepted {
-                Err(PopError::AuthenticationFailed(
-                    "[AUTH] wrong password".to_owned(),
-                ))
-            } else if in_use {
-                Err(PopError::MailboxInUse("[IN-USE] locked".to_owned()))
-            } else {
-                Ok(self.session())
-            }
-        };
+        self.reach()?;
+        let password = self.state().password.clone();
         match password {
-            None => Ok(login(true)?),
+            None => Ok(self.log_in(true)?),
             Some((expected, source)) => {
                 let typed = password_of(&source, account).await?;
-                judge_pop_login(source.as_ref(), account, &typed, login(typed == expected))
+                let login = self.log_in(typed == expected);
+                judge_pop_login(source.as_ref(), account, &typed, login)
             }
         }
     }

@@ -8,12 +8,12 @@ Hermod has no server of its own and no telemetry. It talks to your mail, DAV and
 |---|---|
 | Accounts and preferences | `accounts.toml` in the platform's config directory, see [Settings](Settings) |
 | Mail, drafts, outbox, contacts, calendars | the data directory: `~/Library/Application Support/org.fuchss.hermod` (macOS), `~/.local/share/org.fuchss.hermod` (Linux), `%APPDATA%\org.fuchss.hermod` (Windows), or a folder chosen in Settings → Storage ([how](Settings#where-the-mail-data-is)) |
-| Passwords | the system keychain, service `org.fuchss.hermod`, one entry per account id |
+| Passwords | the system keychain, service `org.fuchss.hermod.secrets`, one entry for all accounts of an [accounts file](Settings) |
 | Keys and certificates | your GnuPG home (`~/.gnupg` or `$GNUPGHOME`); Hermod never copies them, and never sees a passphrase (GnuPG's pinentry asks) |
 
 The data directory holds `index.sqlite` (SQLite in WAL mode, with an FTS5 full-text index) and `blobs/`, every message as it came from the server, named by its BLAKE3 hash. The directory is readable by you only (`0700`, files `0600`), and `hermod.lock` keeps a second Hermod from opening it. A data folder you moved to a drive without Unix permissions (FAT, exFAT) is as private as the drive's mount options make it. On Windows, the platform's folder is private through your user profile; a folder you moved elsewhere keeps the permissions of the drive or of the folder above it, so choose one only you can open. The store is not encrypted; encrypted mail stays encrypted in it, and its decrypted text is never written or indexed. Deleted content is overwritten in SQLite (`secure_delete`), and when a draft becomes encrypted its earlier plaintext versions are removed at once. With an own key, every draft is stored encrypted; without one, drafts are stored in plaintext, also those of mail that is encrypted when sent.
 
-Removing an account deletes its mail, its waiting changes and its keychain entry.
+Removing an account deletes its mail, its waiting changes and its password in the keychain.
 
 **Keychain.** Passwords are stored in the macOS Keychain, the Windows Credential Manager or the Secret Service (GNOME Keyring, KWallet) on Linux. There is deliberately no file fallback: without a keychain, Hermod asks for the password once per session and keeps it in memory. A password you type into the prompt is stored in the keychain like one from Add account. A password the server refused is not tried again until you enter a new one.
 

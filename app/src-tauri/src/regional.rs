@@ -23,6 +23,43 @@ pub(crate) fn regional_format() -> RegionalFormat {
     FORMAT.get_or_init(read).clone()
 }
 
+/// The clock of the regional format, for texts written outside the web view (notifications).
+pub(crate) fn clock() -> HourCycle {
+    clock_of(&regional_format())
+}
+
+/// The regions that write times with a 12-hour clock (Unicode CLDR, without the smallest).
+const TWELVE_HOUR_REGIONS: [&str; 88] = [
+    "AE", "AG", "AL", "AS", "AU", "BB", "BD", "BH", "BM", "BN", "BO", "BS", "BT", "CA", "CO", "CR",
+    "CU", "CY", "DJ", "DM", "DO", "DZ", "EC", "EG", "ER", "ET", "FJ", "FM", "GD", "GH", "GM", "GR",
+    "GT", "GU", "GY", "HK", "HN", "IN", "IQ", "JM", "JO", "KH", "KI", "KN", "KP", "KR", "KW", "KY",
+    "LB", "LC", "LR", "LY", "MH", "MO", "MR", "MW", "MX", "MY", "NA", "NI", "NZ", "OM", "PA", "PE",
+    "PG", "PH", "PK", "PR", "PS", "PY", "QA", "SA", "SB", "SD", "SG", "SL", "SO", "SV", "SY", "TN",
+    "TO", "TT", "TW", "US", "VC", "VE", "WS", "YE",
+];
+
+/// The clock the user forced on the system, else the one of the locale's region (of English
+/// without a region, the American one), as the web view picks it.
+fn clock_of(format: &RegionalFormat) -> HourCycle {
+    if let Some(cycle) = format.hour_cycle {
+        return cycle;
+    }
+    let Some(tag) = format.locale.as_deref().and_then(Tag::parse) else {
+        return HourCycle::H23;
+    };
+    let twelve = match (tag.language.as_str(), tag.region.as_deref()) {
+        // French Canada writes `14 h 05`.
+        ("fr", Some("CA")) => false,
+        ("en", None) => true,
+        (_, region) => region.is_some_and(|region| TWELVE_HOUR_REGIONS.contains(&region)),
+    };
+    if twelve {
+        HourCycle::H12
+    } else {
+        HourCycle::H23
+    }
+}
+
 fn read() -> RegionalFormat {
     if let Some(locale) = std::env::var(LOCALE_OVERRIDE)
         .ok()
@@ -310,6 +347,32 @@ mod tests {
         ] {
             assert_eq!(language_tag(name).as_deref(), tag, "{name}");
         }
+    }
+
+    #[test]
+    fn the_clock_follows_the_forced_one_then_the_region() {
+        let clock = |locale: Option<&str>, hour_cycle| {
+            clock_of(&RegionalFormat {
+                locale: locale.map(str::to_owned),
+                hour_cycle,
+            })
+        };
+        for (locale, expected) in [
+            (Some("en-US"), HourCycle::H12),
+            (Some("zh-Hant-TW"), HourCycle::H12),
+            (Some("ar-EG-u-ca-gregory"), HourCycle::H12),
+            (Some("en"), HourCycle::H12),
+            (Some("en-CA"), HourCycle::H12),
+            (Some("fr-CA"), HourCycle::H23),
+            (Some("en-DE"), HourCycle::H23),
+            (Some("en-GB"), HourCycle::H23),
+            (Some("de"), HourCycle::H23),
+            (None, HourCycle::H23),
+        ] {
+            assert_eq!(clock(locale, None), expected, "{locale:?}");
+        }
+        assert_eq!(clock(Some("en-US"), Some(HourCycle::H23)), HourCycle::H23);
+        assert_eq!(clock(Some("de-DE"), Some(HourCycle::H12)), HourCycle::H12);
     }
 
     #[test]

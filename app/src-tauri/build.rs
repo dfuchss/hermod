@@ -11,6 +11,7 @@ const COMMANDS: &[&str] = &[
     "uninstall_desktop_entry",
     "list_accounts",
     "add_account",
+    "check_account_login",
     "list_dav_accounts",
     "add_dav_account",
     "set_dav_collection_sync",

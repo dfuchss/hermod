@@ -750,7 +750,8 @@ fn RemoveAccount(id: String, done: impl Fn() + Copy + Send + Sync + 'static) -> 
         error.set(None);
         let finished = Rc::new(Cell::new(false));
         follow_removal(target.get_value(), progress, Rc::clone(&finished));
-        run_account_change(ui, error, done, async move {
+        let message = format!("Removed {}", target.get_value());
+        run_account_change(ui, error, done, message, async move {
             let id = target.get_value();
             let removed = remove_account(&id).await;
             finished.set(true);

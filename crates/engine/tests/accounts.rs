@@ -4,10 +4,11 @@
 use hermod_engine::fake::{FakeConnector, FakeServer, PLAIN_UIDPLUS};
 use hermod_engine::{
     AccountConfig, AccountId, Config, ConnectionSecurity, ConnectionState, Engine, EngineEvent,
-    EngineSettings, Error, ImapServer, Incoming, SendOptions, Sender, SmtpServer, secrets,
+    EngineSettings, Error, ImapServer, Incoming, PasswordSource, PopServer, SendOptions, Sender,
+    SmtpServer, secrets,
 };
 use hermod_mime::{Draft, Mailbox};
-use hermod_protocol::{RemovalProgress, RemovalStep};
+use hermod_protocol::{LoginServer, RemovalProgress, RemovalStep};
 use std::path::Path;
 use tempfile::TempDir;
 
@@ -405,4 +406,100 @@ async fn the_connection_state_is_reported() {
         "{current:?}"
     );
     setup.engine.shutdown().await;
+}
+
+/// The servers [`Engine::check_login`] asked, after a check with `password`.
+async fn checked(setup: &Setup, account: &AccountConfig, password: &str) -> CheckOutcome {
+    let before = setup.server.checked_logins().len();
+    let result = setup.engine.check_login(account, password).await;
+    let asked = setup.server.checked_logins().split_off(before);
+    (
+        result.map_err(|failure| (failure.server, failure.refused)),
+        asked,
+    )
+}
+
+/// What a check said (a failure's server and whether it refused) and the servers it asked.
+type CheckOutcome = (Result<(), (LoginServer, bool)>, Vec<LoginServer>);
+
+#[tokio::test]
+async fn the_login_of_a_new_account_is_checked_on_both_servers() {
+    use LoginServer::{Incoming, Sending};
+    let setup = Setup::new().await;
+    let mut new = account("imap.example.org");
+    new.id = AccountId::new("new").expect("test setup");
+    setup.server.require_imap_password("secret");
+    setup.server.require_smtp_password("secret");
+
+    let both = vec![Incoming, Sending];
+    assert_eq!(
+        checked(&setup, &new, "secret").await,
+        (Ok(()), both.clone())
+    );
+    // Refused by the first server, a password is not tried on the second.
+    assert_eq!(
+        checked(&setup, &new, "typo").await,
+        (Err((Incoming, true)), vec![Incoming])
+    );
+    setup.server.require_smtp_password("another");
+    assert_eq!(
+        checked(&setup, &new, "secret").await,
+        (Err((Sending, true)), both)
+    );
+    // An account that only reads mail has no second server.
+    new.smtp = None;
+    assert_eq!(
+        checked(&setup, &new, "secret").await,
+        (Ok(()), vec![Incoming])
+    );
+    setup.server.set_offline(true);
+    assert_eq!(
+        checked(&setup, &new, "secret").await,
+        (Err((Incoming, false)), vec![Incoming])
+    );
+    // Nothing was added or sent.
+    assert_eq!(setup.saved().accounts, [account("imap.example.org")]);
+    assert_eq!(setup.server.sent_mail().len(), 0);
+    setup.engine.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_login_of_a_new_pop3_account_is_checked() {
+    let setup = Setup::new().await;
+    let mut new = account("pop.example.org");
+    new.id = AccountId::new("new").expect("test setup");
+    new.smtp = None;
+    new.incoming = Incoming::Pop3(PopServer {
+        host: "pop.example.org".to_owned(),
+        port: 995,
+        security: ConnectionSecurity::Tls,
+        username: "me@example.org".to_owned(),
+        leave_on_server: true,
+        delete_after_days: None,
+        delete_when_deleted_locally: false,
+    });
+    let pop = setup.server.pop();
+    pop.require_password("secret", std::sync::Arc::new(NoPasswords));
+    let failed = |refused| Err((LoginServer::Incoming, refused));
+
+    assert_eq!(checked(&setup, &new, "secret").await.0, Ok(()));
+    assert_eq!(checked(&setup, &new, "typo").await.0, failed(true));
+    pop.set_in_use(true);
+    assert_eq!(checked(&setup, &new, "secret").await.0, failed(false));
+    pop.set_offline(true);
+    assert_eq!(checked(&setup, &new, "secret").await.0, failed(false));
+    setup.engine.shutdown().await;
+}
+
+/// A password source that a login check must leave alone.
+struct NoPasswords;
+
+impl PasswordSource for NoPasswords {
+    fn password(&self, account: &AccountId) -> Result<String, Error> {
+        panic!("the check asked for the password of {account}");
+    }
+
+    fn rejected(&self, account: &AccountId, _password: &str) {
+        panic!("the check reported the password of {account}");
+    }
 }

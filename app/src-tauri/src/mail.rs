@@ -10,8 +10,8 @@ use hermod_engine::{
 };
 use hermod_mime::{Draft, parse_mailboxes};
 use hermod_protocol::{
-    AddedAccount, AutocryptAdvice, ComposeDraft, DraftSigned, EncryptionSummary, NewAccount,
-    ProtectionScheme, RecipientKeyStatus, RemovalProgress, ReplyKind, SchemeChoice,
+    AddedAccount, AutocryptAdvice, ComposeDraft, DraftSigned, EncryptionSummary, LoginFailure,
+    NewAccount, ProtectionScheme, RecipientKeyStatus, RemovalProgress, ReplyKind, SchemeChoice,
 };
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -195,6 +195,18 @@ pub(crate) async fn send<C: Connector>(
         None => engine.send(&account, draft_of(compose), options).await,
     };
     Ok(sent?.0)
+}
+
+/// Logs in to the servers of an account that is not added yet, with the typed password; nothing
+/// is saved. Returns the login that failed, if one did. A taken name is said first, as the
+/// logins take a while.
+pub(crate) async fn check_account_login<C: Connector>(
+    engine: &Engine<C>,
+    new: &NewAccount,
+) -> CommandResult<Option<LoginFailure>> {
+    let account = account_config(new)?;
+    engine.check_new_id(&account.id)?;
+    Ok(engine.check_login(&account, &new.password).await.err())
 }
 
 /// Adds the account to the running engine (which saves the accounts file) and its password to
@@ -497,8 +509,8 @@ mod tests {
     use hermod_engine::fake::{FakeConnector, FakeServer, PLAIN};
     use hermod_engine::{Config, EngineSettings, MailboxId, PassphrasePrompt};
     use hermod_mime::Mailbox;
-    use hermod_protocol::{DisplayMessage, DraftOrigin, EncryptionChoice, SearchRequest};
-    use hermod_protocol::{SearchScope, SearchSort};
+    use hermod_protocol::{DisplayMessage, DraftOrigin, EncryptionChoice, LoginServer};
+    use hermod_protocol::{SearchRequest, SearchScope, SearchSort};
     use tempfile::TempDir;
 
     fn mail(subject: &str) -> Vec<u8> {
@@ -569,6 +581,48 @@ mod tests {
         async fn add(&self, new: NewAccount) -> CommandResult<AddedAccount> {
             add_account(&self.engine, &self.passwords, new).await
         }
+    }
+
+    /// Nothing of an account whose login failed is left.
+    fn assert_not_added(setup: &Setup, id: &str) {
+        let id = account_id(id).unwrap();
+        assert_eq!(setup.engine.accounts().len(), 0);
+        let saved = Config::load(&setup.config_file()).unwrap();
+        assert_eq!(saved.accounts.len(), 0);
+        assert_eq!(secrets::load_password(&id).unwrap(), None);
+        assert_eq!(setup.passwords.typed(&id), None);
+        assert_eq!(setup.passwords.missing(), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn checking_the_logins_of_an_account_saves_nothing() {
+        let setup = Setup::new();
+        let new = account_named("mistyped");
+        let check = || check_account_login(&setup.engine, &new);
+
+        setup.server.require_imap_password("another");
+        let failure = check().await.unwrap().expect("refused");
+        assert_eq!(failure.server, LoginServer::Incoming);
+        assert!(failure.refused);
+        assert!(!failure.reason.contains("secret"), "{}", failure.reason);
+        assert_not_added(&setup, "mistyped");
+
+        setup.server.require_imap_password("secret");
+        setup.server.require_smtp_password("another");
+        let failure = check().await.unwrap().expect("refused");
+        assert_eq!(failure.server, LoginServer::Sending);
+        assert_not_added(&setup, "mistyped");
+
+        setup.server.require_smtp_password("secret");
+        assert_eq!(check().await.unwrap(), None);
+        assert_not_added(&setup, "mistyped");
+
+        setup.add(new.clone()).await.unwrap();
+        // The name is taken now: said without logging in anywhere.
+        let asked = setup.server.checked_logins().len();
+        assert!(check().await.is_err());
+        assert_eq!(setup.server.checked_logins().len(), asked);
+        setup.engine.shutdown().await;
     }
 
     #[tokio::test]

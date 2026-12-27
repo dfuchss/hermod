@@ -218,7 +218,7 @@ fn ContactsToolbar() -> impl IntoView {
                     aria-label="Search contacts"
                     bind:value=view.query
                     on:keydown=move |event| {
-                        if event.key() == "Escape" {
+                        if event.key() == "Escape" && !crate::keys::is_composing(&event) {
                             view.query.set(String::new());
                         }
                     }

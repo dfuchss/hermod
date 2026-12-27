@@ -279,3 +279,77 @@ test('the calendars are a titled row under the toolbar, in every window width', 
   await page.setViewportSize({ width: 900, height: 700 });
   await expect(bar).toBeVisible();
 });
+
+test('events in the week and the list open with Enter and Space', async ({ app }) => {
+  const page = app.main;
+  await openCalendar(page);
+  for (const [view, item] of [['l', '.agenda-item'], ['w', '.week-event']]) {
+    await page.keyboard.press(view);
+    const dentist = calendar(page).locator(item).filter({ hasText: 'Dentist' }).first();
+    for (const key of ['Enter', 'Space']) {
+      await dentist.focus();
+      await page.keyboard.press(key);
+      await expect(dialog(page).getByRole('textbox', { name: 'Title' })).toHaveValue('Dentist');
+      await page.keyboard.press('Escape');
+      await expect(dialog(page)).toHaveCount(0);
+    }
+  }
+});
+
+test('the week keeps its scroll position when the events load again', async ({ app }) => {
+  const page = app.main;
+  await openCalendar(page);
+  const scrollTop = () => calendar(page).locator('.week-scroll').evaluate((element) => element.scrollTop);
+  // It opens at 07:00.
+  await expect.poll(scrollTop).toBe(7 * 44);
+  await calendar(page).locator('.week-scroll').evaluate((element) => { element.scrollTop = 100; });
+  await page.keyboard.press('n');
+  await dialog(page).getByRole('textbox', { name: 'Title' }).fill('Site walk');
+  await dialog(page).getByRole('button', { name: 'Save' }).click();
+  await expect(calendar(page).locator('.week-event').filter({ hasText: 'Site walk' })).toHaveCount(1);
+  await expect.poll(scrollTop).toBe(100);
+});
+
+test('switching between this event and all events asks before it drops changes', async ({ app }) => {
+  const page = app.main;
+  await openCalendar(page);
+  await calendar(page).locator('.week-event').filter({ hasText: 'Team stand-up' }).first().click();
+  const editor = dialog(page);
+  const scope = editor.getByRole('group', { name: 'Change', exact: true });
+  const one = scope.getByRole('button', { name: 'This event' });
+  const all = scope.getByRole('button', { name: 'All events' });
+  const question = editor.getByText('Switching discards your changes');
+  const title = editor.getByRole('textbox', { name: 'Title' });
+  await expect(one).toHaveAttribute('aria-pressed', 'true');
+
+  // Nothing typed: it switches at once.
+  await all.click();
+  await expect(editor.getByRole('combobox', { name: 'Repeat' }).first()).toBeVisible();
+  await expect(question).toHaveCount(0);
+
+  await title.fill('Changed');
+  await one.click();
+  await expect(question).toBeVisible();
+  await shoot(page, 'calendar-scope-question');
+  await editor.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(question).toHaveCount(0);
+  await expect(title).toHaveValue('Changed');
+  await expect(all).toHaveAttribute('aria-pressed', 'true');
+
+  await one.click();
+  await editor.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(one).toHaveAttribute('aria-pressed', 'true');
+  await expect(title).toHaveValue('Team stand-up');
+  await expect(question).toHaveCount(0);
+});
+
+test.describe('with a 12-hour clock', () => {
+  test.use({ locale: 'en-US' });
+
+  test('the week labels its hours in the regional format', async ({ app }) => {
+    const page = app.main;
+    await openCalendar(page);
+    await expect(calendar(page).locator('.week-hour').nth(11)).toHaveText(/^12\sPM$/);
+    await shoot(page, 'calendar-week-12-hour');
+  });
+});

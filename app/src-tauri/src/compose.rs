@@ -281,12 +281,9 @@ pub(crate) fn open(app: &AppHandle, open: ComposeOpen) -> CommandResult<()> {
 
 fn build(app: &AppHandle, label: &str) -> Result<(), Box<dyn std::error::Error>> {
     let url = crate::window::page(WebviewUrl::App("index.html".into()));
-    let builder = tauri::WebviewWindowBuilder::new(app, label, url)
-        .visible(crate::window::shown())
-        .title("New message")
-        .inner_size(780.0, 720.0)
-        .min_inner_size(560.0, 460.0);
-    let window = crate::window::guarded(app, builder)?.build()?;
+    let builder = tauri::WebviewWindowBuilder::new(app, label, url).title("New message");
+    let builder = crate::window::guarded(app, builder)?;
+    let window = crate::window::build_beside(app, builder, (780.0, 720.0), (560.0, 460.0))?;
     let handle = app.clone();
     let label = label.to_owned();
     window.on_window_event(move |window_event| match window_event {

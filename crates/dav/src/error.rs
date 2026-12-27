@@ -75,12 +75,30 @@ fn tls_error<'error>(error: &'error (dyn Error + 'static)) -> Option<&'error rus
     })
 }
 
+/// The answer to a change (PUT, DELETE) as an error: what the server cannot do (501) or has no
+/// space for (507) is a refusal, as the same change would fail again; the rest is
+/// [`from_status`].
+pub(crate) fn from_change_status(status: StatusCode) -> BackendError {
+    match status {
+        StatusCode::NOT_IMPLEMENTED => {
+            BackendError::Server(format!("this change is not supported ({status})"))
+        }
+        StatusCode::INSUFFICIENT_STORAGE => {
+            BackendError::Server(format!("no space left for this change ({status})"))
+        }
+        _ => from_status(status),
+    }
+}
+
+/// A 5xx is about this one request, except those that say the server (503) or the network
+/// (511) as a whole does not serve now.
 pub(crate) fn from_status(status: StatusCode) -> BackendError {
     match status.as_u16() {
         401 => BackendError::Unauthorized,
         404 | 410 => BackendError::NotFound,
         412 => BackendError::Conflict,
-        408 | 429 | 500..=599 => BackendError::Unavailable(format!("the server answered {status}")),
+        408 | 429 | 503 | 511 => BackendError::Unavailable(format!("the server answered {status}")),
+        500..=599 => BackendError::Failed(format!("the server answered {status}")),
         _ => BackendError::Server(format!("the server answered {status}")),
     }
 }
@@ -102,6 +120,35 @@ mod tests {
         assert_eq!(from_status(StatusCode::NOT_FOUND), BackendError::NotFound);
         assert!(from_status(StatusCode::SERVICE_UNAVAILABLE).is_transient());
         assert!(!from_status(StatusCode::FORBIDDEN).is_transient());
+    }
+
+    #[test]
+    fn a_failure_of_one_request_is_told_from_a_server_that_is_down() {
+        for down in [408, 429, 503, 511] {
+            let status = StatusCode::from_u16(down).unwrap();
+            for error in [from_status(status), from_change_status(status)] {
+                assert!(matches!(error, BackendError::Unavailable(_)), "{error:?}");
+            }
+        }
+        for failed in [500, 502, 504] {
+            let status = StatusCode::from_u16(failed).unwrap();
+            for error in [from_status(status), from_change_status(status)] {
+                assert!(matches!(error, BackendError::Failed(_)), "{error:?}");
+                assert!(error.is_transient());
+            }
+        }
+    }
+
+    #[test]
+    fn no_space_and_no_support_refuse_a_change_but_no_read() {
+        for refused in [
+            StatusCode::NOT_IMPLEMENTED,
+            StatusCode::INSUFFICIENT_STORAGE,
+        ] {
+            let error = from_change_status(refused);
+            assert!(matches!(error, BackendError::Server(_)), "{error:?}");
+            assert!(from_status(refused).is_transient());
+        }
     }
 
     #[tokio::test]

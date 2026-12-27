@@ -10,6 +10,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **Clear spam** in the context menu of the Junk (or Spam) folder moves all its mail to Trash, with Undo
+- **Add account** tests the login to the incoming and the sending server before anything is saved; if one fails, the form stays open and names the server, and **Add without checking** adds the account anyway
+- The welcome page can start the intro tour again
+
+### Changed
+
+- New message and compose windows open on the monitor you are working on, over the current window, instead of on the primary screen
+- The intro leads with **Add account**, and the welcome page mentions POP3 and says correctly where passwords go and when remote images load
+- The hours of the week view and event reminders follow the regional format (12- or 24-hour clock)
+- The week view stays where you scrolled to when the calendar reloads
+- Switching a repeating event between **This event** and **All events** asks before it discards your changes
+- Another accounts file (`HERMOD_CONFIG`, `--config`) has its own passwords, so a test setup no longer overwrites or uses your real ones; enter them once more there
+
+### Fixed
+
+- One message the server keeps putting off (a mistyped recipient domain, for example) no longer holds back all later mail
+- One contact or event the server fails on no longer stops the account's sync; a change refused for lack of space is listed and can be discarded
+- A contact or event edited while its account was syncing could be overwritten by the server's version without a word
+- Marking or flagging a message right after it was moved or received, or while a sync ran, could be undone by the next sync
+- Older versions of a draft stayed on the server if the Drafts folder had not been synced yet
+- Editing a repeating event keeps its first day of the week and its last day, and answering one occurrence no longer moves it
+- Attendees could miss an update or a cancellation after one occurrence of a series had been changed in another program
+- Undoing one of two waiting moves shows the message in the right folder
+- Deleting a message no longer breaks a waiting import of the same mail
+- Faster sync after another program deleted many messages
+- Hermod sometimes started with the second account's inbox instead of the first one's
+- Text typed while a message was being sent could be lost when sending failed; the window now waits for the outcome and keeps the text
+- Attachments still being read when you pressed Send were left out of the message
+- Undo after flagging or marking several messages also changed those that already had the flag
+- A shortcut such as R or S pressed while the next message was loading acted on the previous one
+- Hermod connects quickly when the network's IPv6 (or IPv4) route is broken, instead of waiting for a timeout
+- Gmail addresses found through DNS show the hint about app passwords, and a provider Hermod cannot sign in to no longer asks you to trust its servers
+- Clearer messages when a server name cannot be found (on Windows, too), and "Removed" instead of "Account saved" after removing an account
+- Mail dates and the calendar's today update after midnight
+- A late answer to an earlier search no longer disturbs the current one
+- Escape in an input method (Japanese or Chinese, for example) no longer closes the compose window or clears a search
+- Space opens events in the calendar's list and week views, as Enter does
+- Closing the event editor or the settings while something was loading could stop the app from responding
 
 ## [0.1.3] - 2026-12-22
 

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Directory name under the platform config and data directories; the Tauri identifier, so
 /// the app and the CLI share their files.
@@ -795,6 +795,31 @@ impl Paths {
             data_dir,
         })
     }
+}
+
+/// The one spelling of the accounts file `path`, which need not exist yet: absolute, with the
+/// links of its folder resolved as far as the folder exists. A link in place of the file itself
+/// is not followed, as saving replaces it ([`write_atomically`]).
+pub(crate) fn resolved_location(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return path;
+    };
+    let existing = folder
+        .ancestors()
+        .find_map(|ancestor| Some((ancestor, fs::canonicalize(ancestor).ok()?)));
+    let Some((existing, mut resolved)) = existing else {
+        return path;
+    };
+    let missing = folder.strip_prefix(existing).unwrap_or(Path::new(""));
+    for component in missing.components() {
+        if component == Component::ParentDir {
+            resolved.pop();
+        } else {
+            resolved.push(component);
+        }
+    }
+    resolved.join(name)
 }
 
 /// Writes `bytes` to `path` atomically, creating its directory: a temporary file next to it
@@ -1827,5 +1852,50 @@ mod tests {
         assert!(config.remove_account(&AccountId::new("work").unwrap()));
         assert!(!config.remove_account(&AccountId::new("work").unwrap()));
         assert_eq!(config.accounts.len(), 0);
+    }
+
+    #[test]
+    fn an_accounts_file_has_one_location_however_it_is_named() {
+        let relative = Path::new("no-such-folder/accounts.toml");
+        let absolute = std::env::current_dir().unwrap().join(relative);
+        assert_eq!(resolved_location(relative), resolved_location(&absolute));
+        assert_eq!(
+            resolved_location(Path::new("./no-such-folder/x/../accounts.toml")),
+            resolved_location(&absolute)
+        );
+        assert_ne!(
+            resolved_location(Path::new("accounts.toml")),
+            resolved_location(&absolute)
+        );
+    }
+
+    #[test]
+    fn the_location_stays_the_same_once_the_file_exists() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("nested/accounts.toml");
+        let before = resolved_location(&path);
+        Config::default().save(&path).unwrap();
+        assert_eq!(resolved_location(&path), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_location_follows_links_of_the_folder_but_not_of_the_file() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let real = directory.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let link = directory.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(
+            resolved_location(&link.join("new/accounts.toml")),
+            resolved_location(&real.join("new/accounts.toml"))
+        );
+
+        let linked_file = real.join("linked.toml");
+        std::os::unix::fs::symlink(real.join("accounts.toml"), &linked_file).unwrap();
+        assert_ne!(
+            resolved_location(&linked_file),
+            resolved_location(&real.join("accounts.toml"))
+        );
     }
 }

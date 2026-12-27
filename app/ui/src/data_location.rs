@@ -127,7 +127,8 @@ impl Location {
             let progress = call::<DataDirMoveProgress>("data_dir_move_progress", ()).await;
             if let Ok(progress) = progress
                 && !done.get()
-                && matches!(self.step.get_untracked(), Step::Moving(_))
+                // Escape closes the dialog, and the settings may be left while the move runs.
+                && matches!(self.step.try_get_untracked(), Some(Step::Moving(_)))
             {
                 let _ = self.step.try_set(Step::Moving(progress));
             }

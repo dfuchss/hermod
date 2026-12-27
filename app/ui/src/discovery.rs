@@ -144,6 +144,17 @@ pub(crate) fn may_save(
     })
 }
 
+/// Whether the foreign `hosts` are warned about: only while the account can be saved at all.
+fn warns_about_hosts(sign_in: SignIn, hosts: &[String]) -> bool {
+    sign_in != SignIn::OAuthOnly && !hosts.is_empty()
+}
+
+/// Whether `host` is one of Google's mail servers.
+fn google_host(host: &str) -> bool {
+    let host = normalized(host);
+    inside(&host, "gmail.com") || inside(&host, "googlemail.com")
+}
+
 /// `host` without spaces around it or a trailing dot, in lower case.
 fn normalized(host: &str) -> String {
     host.trim().trim_end_matches('.').to_ascii_lowercase()
@@ -516,11 +527,14 @@ fn FoundNotes(
         .provider
         .clone()
         .unwrap_or_else(|| "This provider".to_owned());
-    let gmail = settings.incoming.as_ref().is_some_and(|server| {
-        server.host.ends_with("gmail.com") || server.host.ends_with("googlemail.com")
-    });
+    let gmail = settings
+        .incoming
+        .as_ref()
+        .is_some_and(|server| google_host(&server.host));
+    let sign_in = settings.sign_in;
+    let warn = move || foreign.with(|hosts| warns_about_hosts(sign_in, hosts));
     view! {
-        <div class="found-chip" class:guessed=move || guessed || foreign.with(|hosts| !hosts.is_empty())>
+        <div class="found-chip" class:guessed=move || guessed || warn()>
             <Icon icon=source_icon(&settings.source) />
             {source_text(&settings.source)}
         </div>
@@ -528,7 +542,7 @@ fn FoundNotes(
             <p class="hint">"These servers answered, but nobody confirmed they are yours. Check them with your provider before you continue."</p>
         })}
         <SignInNote sign_in=settings.sign_in provider gmail />
-        <Show when=move || foreign.with(|hosts| !hosts.is_empty())>
+        <Show when=warn>
             <ForeignHosts hosts=foreign trusted />
         </Show>
     }
@@ -731,6 +745,25 @@ mod tests {
         assert!(may_save(Some(&found), &foreign, true));
         found.sign_in = SignIn::OAuthOnly;
         assert!(!may_save(Some(&found), &[], true));
+    }
+
+    #[test]
+    fn hosts_are_only_warned_about_when_the_account_can_be_saved() {
+        let foreign = ["mail.elsewhere.example".to_owned()];
+        assert!(warns_about_hosts(SignIn::Password, &foreign));
+        assert!(warns_about_hosts(SignIn::AppPassword, &foreign));
+        assert!(!warns_about_hosts(SignIn::OAuthOnly, &foreign));
+        assert!(!warns_about_hosts(SignIn::Password, &[]));
+    }
+
+    #[test]
+    fn google_hosts_are_matched_by_domain() {
+        for host in ["imap.gmail.com", "IMAP.GoogleMail.com.", "gmail.com"] {
+            assert!(google_host(host), "{host}");
+        }
+        for host in ["notgmail.com", "imap.gmail.com.evil.example", ""] {
+            assert!(!google_host(host), "{host}");
+        }
     }
 
     fn form(hosts: &[&str]) -> Vec<String> {

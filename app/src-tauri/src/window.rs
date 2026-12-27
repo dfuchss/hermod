@@ -1,9 +1,13 @@
-//! The app's windows: the main window, and the navigation guard every window gets.
+//! The app's windows: the main window, where the other windows open, and the navigation guard
+//! every window gets.
 
 use crate::events::MAIN_WINDOW;
 use tauri::menu::{Menu, MenuItem};
 use tauri::webview::NewWindowResponse;
-use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, LogicalSize, Manager, PhysicalPosition, Runtime, Url, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 use tauri_plugin_dialog::{DialogExt, FileDialogBuilder, MessageDialogBuilder};
 
 /// Creates the main window from the configuration (`create: false` there) with the navigation
@@ -41,6 +45,182 @@ fn main_config<R: Runtime>(
         .iter()
         .find(|window| window.label == MAIN_WINDOW)
         .ok_or_else(|| "tauri.conf.json has no main window".into())
+}
+
+/// How far each further child window opens right of and below the one before, in logical pixels.
+const CASCADE_STEP: f64 = 28.0;
+
+/// After this many child windows the cascade starts over in the centre.
+const CASCADE_LENGTH: usize = 8;
+
+/// A rectangle on the desktop. Its unit is the one in which all monitors share one coordinate
+/// space: physical pixels on Windows, logical ones elsewhere (there every monitor's physical
+/// values are its logical ones times its own scale factor).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Area {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// The window to place, in the unit of [`Area`].
+#[derive(Debug, Clone, Copy)]
+struct Child {
+    /// The wanted and the smallest inner size.
+    size: (f64, f64),
+    min: (f64, f64),
+    /// What the title bar and borders add to the inner size.
+    frame: (f64, f64),
+    /// The cascade offset, to the right and down.
+    offset: f64,
+}
+
+/// Where `child` opens: centred over `anchor`, moved by its offset, and inside `work` (a
+/// monitor without its task bar, dock or menu bar). Returns the outer position and the inner
+/// size, which shrinks to fit `work`, though not below the minimum: a window still too large
+/// starts at the top left of `work`, so its title bar stays in reach.
+fn beside(anchor: Area, work: Area, child: Child) -> Area {
+    let width = child
+        .size
+        .0
+        .min(work.width - child.frame.0)
+        .max(child.min.0);
+    let height = child
+        .size
+        .1
+        .min(work.height - child.frame.1)
+        .max(child.min.1);
+    let along = |start: f64, length: f64, outer: f64, work_start: f64, work_length: f64| {
+        (start + (length - outer) / 2.0 + child.offset)
+            .min(work_start + work_length - outer)
+            .max(work_start)
+    };
+    Area {
+        x: along(
+            anchor.x,
+            anchor.width,
+            width + child.frame.0,
+            work.x,
+            work.width,
+        ),
+        y: along(
+            anchor.y,
+            anchor.height,
+            height + child.frame.1,
+            work.y,
+            work.height,
+        ),
+        width,
+        height,
+    }
+}
+
+/// Where a new child window goes.
+#[derive(Debug, Clone, Copy)]
+struct Placement {
+    /// The outer position and inner size, in the unit of [`Area`].
+    area: Area,
+    /// Such units per logical pixel on the target monitor.
+    unit: f64,
+}
+
+/// Where a new message or compose window of `size` (at least `min`, in logical pixels) goes: on
+/// the monitor of the focused window, else of the main window, centred over it. None if there
+/// is no such window, it is minimised or its monitor is unknown: the system places it then.
+fn placement<R: Runtime>(
+    app: &AppHandle<R>,
+    size: (f64, f64),
+    min: (f64, f64),
+) -> Option<Placement> {
+    let windows = app.webview_windows();
+    let anchor = windows
+        .values()
+        .find(|window| window.is_focused().unwrap_or(false))
+        .or_else(|| windows.get(MAIN_WINDOW))?;
+    if anchor.is_minimized().unwrap_or(true) {
+        return None;
+    }
+    let monitor = anchor.current_monitor().ok().flatten()?;
+    // What turns a window's or a monitor's physical values into the unit of `Area`.
+    let divisor = |scale: f64| if cfg!(windows) { 1.0 } else { scale };
+    let window_divisor = divisor(anchor.scale_factor().ok()?);
+    let monitor_divisor = divisor(monitor.scale_factor());
+    let unit = if cfg!(windows) {
+        monitor.scale_factor()
+    } else {
+        1.0
+    };
+    let position = anchor
+        .outer_position()
+        .ok()?
+        .to_logical::<f64>(window_divisor);
+    let outer = anchor.outer_size().ok()?.to_logical::<f64>(window_divisor);
+    let inner = anchor.inner_size().ok()?.to_logical::<f64>(window_divisor);
+    let work = monitor.work_area();
+    let work_position = work.position.to_logical::<f64>(monitor_divisor);
+    let work_size = work.size.to_logical::<f64>(monitor_divisor);
+    let children = windows.keys().filter(|label| *label != MAIN_WINDOW).count();
+    let step = u8::try_from(children % CASCADE_LENGTH).unwrap_or_default();
+    let area = beside(
+        Area {
+            x: position.x,
+            y: position.y,
+            width: outer.width,
+            height: outer.height,
+        },
+        Area {
+            x: work_position.x,
+            y: work_position.y,
+            width: work_size.width,
+            height: work_size.height,
+        },
+        Child {
+            size: (size.0 * unit, size.1 * unit),
+            min: (min.0 * unit, min.1 * unit),
+            // The child gets the same decorations as the window it opens beside.
+            frame: (
+                (outer.width - inner.width).max(0.0),
+                (outer.height - inner.height).max(0.0),
+            ),
+            offset: f64::from(step) * CASCADE_STEP * unit,
+        },
+    );
+    Some(Placement { area, unit })
+}
+
+/// Builds a message or compose window of `size` (at least `min`, in logical pixels) on the
+/// monitor of the window it belongs to ([`placement`]). Wayland ignores the position.
+pub(crate) fn build_beside<R: Runtime>(
+    app: &AppHandle<R>,
+    builder: WebviewWindowBuilder<'_, R, AppHandle<R>>,
+    size: (f64, f64),
+    min: (f64, f64),
+) -> tauri::Result<WebviewWindow<R>> {
+    let placement = placement(app, size, min);
+    let mut builder = builder.min_inner_size(min.0, min.1);
+    // Windows: the builder takes logical positions only, which monitors with different scale
+    // factors make ambiguous. The window stays hidden until it is moved in physical pixels.
+    let moved_after = placement.filter(|_| cfg!(windows));
+    builder = builder.visible(shown() && moved_after.is_none());
+    builder = match placement {
+        Some(Placement { area, unit }) => builder
+            .position(area.x / unit, area.y / unit)
+            .inner_size(area.width / unit, area.height / unit),
+        None => builder.inner_size(size.0, size.1),
+    };
+    let window = builder.build()?;
+    if let Some(Placement { area, unit }) = moved_after {
+        // A window left where the builder put it is not worth an error.
+        let _ = window.set_position(PhysicalPosition::new(area.x, area.y));
+        // Moving to a monitor with another scale factor may have resized it.
+        let _ = window.set_size(LogicalSize::new(area.width / unit, area.height / unit));
+        if shown() {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }
+    Ok(window)
 }
 
 /// `builder` with the navigation guard: the window may only show the app's own pages (served
@@ -223,6 +403,110 @@ mod tests {
         let parent = dialog_parent(app.handle()).map(|window| window.label().to_owned());
         let expected = (!cfg!(target_os = "macos")).then(|| MAIN_WINDOW.to_owned());
         assert_eq!(parent, expected);
+    }
+
+    const fn area(x: f64, y: f64, width: f64, height: f64) -> Area {
+        Area {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    const SCREEN: Area = area(0.0, 0.0, 1920.0, 1040.0);
+
+    const CHILD: Child = Child {
+        size: (800.0, 600.0),
+        min: (480.0, 360.0),
+        frame: (0.0, 30.0),
+        offset: 0.0,
+    };
+
+    #[test]
+    fn a_child_window_is_centred_over_its_window() {
+        let anchor = area(200.0, 100.0, 1200.0, 830.0);
+        assert_eq!(
+            beside(anchor, SCREEN, CHILD),
+            area(400.0, 200.0, 800.0, 600.0)
+        );
+    }
+
+    #[test]
+    fn further_child_windows_cascade() {
+        let anchor = area(200.0, 100.0, 1200.0, 830.0);
+        let child = Child {
+            offset: 56.0,
+            ..CHILD
+        };
+        assert_eq!(
+            beside(anchor, SCREEN, child),
+            area(456.0, 256.0, 800.0, 600.0)
+        );
+    }
+
+    #[test]
+    fn a_child_window_stays_inside_the_work_area() {
+        for (anchor, x, y) in [
+            (area(-300.0, 200.0, 600.0, 630.0), 0.0, 200.0),
+            (area(1600.0, 200.0, 600.0, 630.0), 1120.0, 200.0),
+            (area(600.0, -200.0, 800.0, 630.0), 600.0, 0.0),
+            (area(600.0, 800.0, 800.0, 630.0), 600.0, 410.0),
+        ] {
+            assert_eq!(
+                beside(anchor, SCREEN, CHILD),
+                area(x, y, 800.0, 600.0),
+                "{anchor:?}"
+            );
+        }
+    }
+
+    /// A monitor left of and above the primary one.
+    #[test]
+    fn a_monitor_may_have_negative_coordinates() {
+        let work = area(-1920.0, -500.0, 1920.0, 1040.0);
+        let anchor = area(-1600.0, -400.0, 1200.0, 830.0);
+        assert_eq!(
+            beside(anchor, work, CHILD),
+            area(-1400.0, -300.0, 800.0, 600.0)
+        );
+        let off_left = area(-2400.0, -400.0, 600.0, 630.0);
+        assert_eq!(
+            beside(off_left, work, CHILD),
+            area(-1920.0, -400.0, 800.0, 600.0)
+        );
+    }
+
+    /// Windows at 150%: everything is in physical pixels, the child's sizes too.
+    #[test]
+    fn a_scaled_child_window_is_centred_in_physical_pixels() {
+        let work = area(1920.0, 0.0, 3840.0, 2100.0);
+        let anchor = area(2920.0, 200.0, 1800.0, 1245.0);
+        let child = Child {
+            size: (1200.0, 900.0),
+            min: (720.0, 540.0),
+            frame: (0.0, 45.0),
+            offset: 42.0,
+        };
+        assert_eq!(
+            beside(anchor, work, child),
+            area(3262.0, 392.0, 1200.0, 900.0)
+        );
+    }
+
+    #[test]
+    fn a_child_window_shrinks_to_a_small_work_area_but_not_below_its_minimum() {
+        let anchor = area(0.0, 0.0, 700.0, 500.0);
+        let small = area(0.0, 25.0, 700.0, 500.0);
+        assert_eq!(beside(anchor, small, CHILD), area(0.0, 25.0, 700.0, 470.0));
+        let tiny = area(100.0, 25.0, 400.0, 300.0);
+        assert_eq!(beside(anchor, tiny, CHILD), area(100.0, 25.0, 480.0, 360.0));
+    }
+
+    #[test]
+    fn without_a_window_to_open_beside_the_system_places_it() {
+        let app = mock_app();
+        assert!(placement(app.handle(), CHILD.size, CHILD.min).is_none());
     }
 
     fn allowed(url: &str, origins: &[&str]) -> bool {

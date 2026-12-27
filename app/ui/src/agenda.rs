@@ -1,16 +1,16 @@
 //! The agenda in place of the message list and the reader: the coming two weeks by day, a
 //! week as a time grid, or a month as a grid of days, in the calendars' colours. A click on an event opens it in the editor,
 //! a click into the week grid creates one there. Keyboard: `J`/`→` next, `K`/`←` previous,
-//! `T` today, `W` week, `L` list, `N` new event, Enter opens the focused event, Escape back to
-//! the mail (while the agenda is open). `M` shows a month: a grid of its weeks with each day's
+//! `T` today, `W` week, `L` list, `N` new event, Enter or Space opens the focused event,
+//! Escape back to the mail (while the agenda is open). `M` shows a month: a grid of its weeks with each day's
 //! events as chips; a click into a free spot of a day creates an event there, and the day's number
 //! (or "+N more") opens that day in the week view.
 
 use crate::api;
 use crate::calendar_time::{
     COMPACT_MINUTES, DAY, MonthGrid, Placed, Slot, by_day, chip_room, chip_time, chips_shown,
-    day_items, day_label, layout, local_day, month_label, month_start, query_for, range_label,
-    safe_color, time_label, week_start,
+    day_items, day_label, layout, month_label, month_start, query_for, range_label, safe_color,
+    time_label, week_start,
 };
 use crate::conflicts::ConflictBanner;
 use crate::dates::{self, Style};
@@ -20,6 +20,7 @@ use crate::icon::Icon;
 use crate::keys;
 use crate::settings::Settings;
 use crate::state::{Screen, Ui};
+use crate::today::{Today, today};
 use hermod_protocol::{AgendaItem, CalendarView, EventStatus, OccurrenceRef};
 use leptos::prelude::*;
 
@@ -34,6 +35,8 @@ const MONTH_CHIP_PX: i32 = 18;
 const MONTH_CREATE_HOUR: i64 = 9;
 /// Height of an hour in the week grid, in pixels (`--hour-h` in the stylesheet).
 const HOUR_HEIGHT: i64 = 44;
+/// Where the week grid is scrolled to at first: 07:00 ([`HOUR_HEIGHT`] pixels an hour).
+const FIRST_SCROLL: i32 = 7 * 44;
 /// The least height (px) of a timed event in the week grid: one readable line.
 const MIN_HEIGHT: i64 = 20;
 
@@ -58,10 +61,6 @@ fn offset(utc: i64) -> i32 {
     format::local_offset_seconds(utc)
 }
 
-fn today() -> i64 {
-    local_day(format::now_seconds(), offset)
-}
-
 /// What the agenda shows: its mode and the day it is anchored at.
 #[derive(Clone, Copy)]
 struct View {
@@ -69,6 +68,9 @@ struct View {
     anchor: RwSignal<i64>,
     /// The user chose a view during this visit: the settings no longer decide it.
     touched: RwSignal<bool>,
+    /// How far the week grid is scrolled down, in pixels: kept here because the grid is made
+    /// again whenever the events are loaded (after every sync) or another period is shown.
+    week_scroll: StoredValue<i32>,
 }
 
 /// The view the settings name.
@@ -87,6 +89,7 @@ impl View {
             mode: RwSignal::new(default_mode(settings)),
             anchor: RwSignal::new(today()),
             touched: RwSignal::new(false),
+            week_scroll: StoredValue::new(FIRST_SCROLL),
         }
     }
 
@@ -201,6 +204,7 @@ pub(crate) fn Agenda() -> impl IntoView {
     let ui = expect_context::<Ui>();
     provide_context(EventEditor::new());
     let settings = expect_context::<Settings>();
+    let current_day = expect_context::<Today>();
     let view = View::new(settings);
     view.apply_default_view(settings);
     let items = LocalResource::new(move || {
@@ -230,10 +234,11 @@ pub(crate) fn Agenda() -> impl IntoView {
                                     .map(|item| Placed::new(item, offset))
                                     .collect();
                                 let (first, days) = view.range();
+                                let today = current_day.day();
                                 match view.mode.get() {
-                                    Mode::List => view! { <AgendaList placed first days /> }.into_any(),
-                                    Mode::Week => view! { <WeekGrid placed first /> }.into_any(),
-                                    Mode::Month => view! { <MonthView placed view /> }.into_any(),
+                                    Mode::List => view! { <AgendaList placed first days today /> }.into_any(),
+                                    Mode::Week => view! { <WeekGrid placed first today scroll=view.week_scroll /> }.into_any(),
+                                    Mode::Month => view! { <MonthView placed view today /> }.into_any(),
                                 }
                             }
                             Err(error) => view! { <p class="reader-error">{error}</p> }.into_any(),
@@ -357,8 +362,7 @@ fn details(placed: &Placed, day: i64) -> String {
 }
 
 #[component]
-fn AgendaList(placed: Vec<Placed>, first: i64, days: i64) -> impl IntoView {
-    let today = today();
+fn AgendaList(placed: Vec<Placed>, first: i64, days: i64, today: i64) -> impl IntoView {
     let grouped = by_day(&placed, first, days);
     if grouped.is_empty() {
         return view! {
@@ -409,7 +413,7 @@ fn AgendaRow(placed: Placed, day: i64) -> impl IntoView {
         // The item, a button, in its list item: a list may only hold list items.
         <li><div class=class style=style title=title tabindex="0" role="button"
             on:click=move |_| open_item(&opened)
-            on:keydown=move |event| if event.key() == "Enter" { open_item(&pressed) }>
+            on:keydown=move |event| keys::press_button(&event, || open_item(&pressed))>
             <span class="agenda-time tabular">{time}</span>
             <span class="calendar-bar" aria-hidden="true" />
             <span class="agenda-text">
@@ -433,15 +437,25 @@ fn AgendaRow(placed: Placed, day: i64) -> impl IntoView {
 }
 
 #[component]
-fn WeekGrid(placed: Vec<Placed>, first: i64) -> impl IntoView {
-    let today = today();
+fn WeekGrid(
+    placed: Vec<Placed>,
+    first: i64,
+    today: i64,
+    /// [`View::week_scroll`].
+    scroll: StoredValue<i32>,
+) -> impl IntoView {
     let scroller = NodeRef::<leptos::html::Div>::new();
-    // Opens at 07:00.
     Effect::new(move |_| {
         if let Some(element) = scroller.get() {
-            element.set_scroll_top(i32::try_from(7 * HOUR_HEIGHT).unwrap_or_default());
+            element.set_scroll_top(scroll.get_value());
         }
     });
+    // A scroll event can still arrive after the grid went: then there is nothing to read.
+    let scrolled = move |_| {
+        if let Some(Some(element)) = scroller.try_get_untracked() {
+            let _ = scroll.try_set_value(element.scroll_top());
+        }
+    };
     let days: Vec<i64> = (first..first + 7).collect();
     let columns = days.clone();
     let all_day = days.clone();
@@ -477,7 +491,7 @@ fn WeekGrid(placed: Vec<Placed>, first: i64) -> impl IntoView {
                                     <div class=class style=color_style(&placed.item) title=details(&placed, day)
                                         tabindex="0" role="button"
                                         on:click=move |event| { event.stop_propagation(); open_item(&opened); }
-                                        on:keydown=move |event| if event.key() == "Enter" { open_item(&pressed) }>
+                                        on:keydown=move |event| keys::press_button(&event, || open_item(&pressed))>
                                         <span class="ellipsis">{placed.item.summary.clone().unwrap_or_default()}</span>
                                     </div>
                                 }
@@ -486,12 +500,12 @@ fn WeekGrid(placed: Vec<Placed>, first: i64) -> impl IntoView {
                     }
                 }).collect_view()}
             </div>
-            <div class="week-scroll" node_ref=scroller>
+            <div class="week-scroll" node_ref=scroller on:scroll=scrolled>
                 <div class="week-grid">
                     <div class="week-hours">
-                        {(1..24).map(|hour| view! {
+                        {dates::hour_labels(1..24).into_iter().map(|(hour, label)| view! {
                             <span class="week-hour tabular" style=format!("top: {}px", hour * HOUR_HEIGHT)>
-                                {format!("{hour:02}:00")}
+                                {label}
                             </span>
                         }).collect_view()}
                     </div>
@@ -556,7 +570,7 @@ fn WeekColumn(placed: Vec<Placed>, day: i64, today: i64) -> impl IntoView {
                     view! {
                         <div class=class style=style title=details(&placed, day) tabindex="0" role="button"
                             on:click=move |event| { event.stop_propagation(); open_item(&opened); }
-                            on:keydown=move |event| if event.key() == "Enter" { open_item(&pressed) }>
+                            on:keydown=move |event| keys::press_button(&event, || open_item(&pressed))>
                             <span class="week-event-title">{placed.item.summary.clone().unwrap_or_else(|| "(no title)".to_owned())}</span>
                             <span class="week-event-time tabular">{time_label(&placed, day)}</span>
                         </div>
@@ -569,8 +583,7 @@ fn WeekColumn(placed: Vec<Placed>, day: i64, today: i64) -> impl IntoView {
 
 /// A month as a grid of weeks: each day lists its events as chips.
 #[component]
-fn MonthView(placed: Vec<Placed>, view: View) -> impl IntoView {
-    let today = today();
+fn MonthView(placed: Vec<Placed>, view: View, today: i64) -> impl IntoView {
     let grid = MonthGrid::new(view.anchor.get_untracked());
     let heads = (grid.first..grid.first + 7).map(|day| {
         let (name, _) = day_label(day, i64::MIN);
@@ -713,13 +726,7 @@ fn MonthChip(placed: Placed, day: i64) -> impl IntoView {
     view! {
         <div class=class style=style title=title tabindex="0" role="button"
             on:click=move |event| { event.stop_propagation(); open_item(&opened); }
-            on:keydown=move |event| {
-                // Enter or Space, as on a button (Space must not scroll the grid).
-                if event.key() == "Enter" || event.key() == " " {
-                    event.prevent_default();
-                    open_item(&pressed);
-                }
-            }>
+            on:keydown=move |event| keys::press_button(&event, || open_item(&pressed))>
             {time.map(|time| view! { <span class="month-chip-time tabular">{time}</span> })}
             <span class="ellipsis">{item.summary.unwrap_or_else(|| "(no title)".to_owned())}</span>
         </div>

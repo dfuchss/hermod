@@ -60,6 +60,7 @@ mod invitation_calendar;
 mod invitations;
 mod local_contacts;
 mod located;
+mod login_check;
 mod manual;
 mod news;
 mod operations;

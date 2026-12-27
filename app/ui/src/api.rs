@@ -5,7 +5,7 @@ use hermod_protocol::{
     AccountStorage, AccountSummary, AddedAccount, AddedDavAccount, AgendaItem, AgendaQuery,
     AppInfo, AutocryptAdvice, CalendarSummary, CancelAction, ComposeDraft, ComposeOpen,
     ConnectionState, DatabaseCompaction, DisplayMessage, DownloadOptions, FailedMail, FoundKey,
-    FreeSpace, FreeSpaceRequest, Invitation, InvitationResponse, MailboxSummary,
+    FreeSpace, FreeSpaceRequest, Invitation, InvitationResponse, LoginFailure, MailboxSummary,
     MessageAuthentication, MessageFilter, MessageSort, MessageSummary, NewAccount, NewDavAccount,
     ProtectionScheme, RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage,
     SearchRequest, SenderCrypto, ServerSearchRequest, ServerSearchResult,
@@ -32,6 +32,9 @@ crate::tauri::commands! {
     pub(crate) fn print_message() -> ();
 
     pub(crate) fn list_accounts() -> Vec<AccountSummary>;
+
+    /// Tries the logins of an account that is not added yet, saving nothing; what failed.
+    pub(crate) fn check_account_login(account: &NewAccount) -> Option<LoginFailure>;
 
     pub(crate) fn add_account(account: &NewAccount) -> AddedAccount;
 

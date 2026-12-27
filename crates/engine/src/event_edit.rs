@@ -363,9 +363,48 @@ pub(crate) fn with_override(
         .ok_or("the occurrence has no RECURRENCE-ID")?;
     if override_index(&calendar, &recurrence_id).is_none() {
         let master = master_index(&calendar).ok_or("the event has no series")?;
-        add_override(&mut calendar, master, recurrence_id);
+        let index = add_override(&mut calendar, master, recurrence_id.clone());
+        place_override(
+            &mut calendar.components[index],
+            recurrence_id,
+            instance.nominal_start,
+        )
+        .ok_or("the event cannot be read")?;
     }
     Ok((calendar, value))
+}
+
+/// Gives a new override (a copy of the series) the time of its occurrence, which starts at
+/// `start` on the series' wall clock: its RECURRENCE-ID is written like DTSTART, and DTEND
+/// moves by as much.
+fn place_override(
+    event: &mut ICalendarComponent,
+    recurrence_id: ICalendarEntry,
+    start: NaiveDateTime,
+) -> Option<()> {
+    let time = |property: &ICalendarProperty| {
+        let value = event.property(property)?.values.first()?;
+        value.as_partial_date_time()
+    };
+    let by = start - time(&ICalendarProperty::Dtstart)?.to_date_time()?.date_time;
+    if let Some(old) = time(&ICalendarProperty::Dtend) {
+        let end = (old.to_date_time()?.date_time + by).and_utc().timestamp();
+        let moved = if !old.has_time() {
+            PartialDateTime::from_date_timestamp(end)
+        } else if old.has_zone() {
+            PartialDateTime::from_utc_timestamp(end)
+        } else {
+            PartialDateTime::from_naive_timestamp(end)
+        };
+        let value = ICalendarValue::PartialDateTime(Box::new(moved));
+        set(event, ICalendarProperty::Dtend, Some(value));
+    }
+    let dtstart = ICalendarEntry {
+        name: ICalendarProperty::Dtstart,
+        ..recurrence_id
+    };
+    replace(event, dtstart);
+    Some(())
 }
 
 /// The stored object with the override from an invitation of one occurrence in place of its
@@ -551,7 +590,7 @@ fn apply(
     }
     if (moved || before.repeat != after.repeat) && (after.repeat.is_some() || !after.custom_repeat)
     {
-        write_repeat(&mut calendar.components[index], after)?;
+        write_repeat(&mut calendar.components[index], before, after)?;
     }
     if before.reminder_minutes == after.reminder_minutes {
         return Ok(index);
@@ -706,17 +745,58 @@ fn time_entry(
     }
 }
 
-fn write_repeat(event: &mut ICalendarComponent, draft: &EventDraft) -> Result<(), String> {
+fn write_repeat(
+    event: &mut ICalendarComponent,
+    before: &EventDraft,
+    draft: &EventDraft,
+) -> Result<(), String> {
     let Some(repeat) = &draft.repeat else {
         event
             .entries
             .retain(|entry| entry.name != ICalendarProperty::Rrule);
         return Ok(());
     };
-    let rule = rule_of(repeat, draft)?;
+    let mut rule = rule_of(repeat, draft)?;
+    rule.wkst = week_start(event, before, draft);
     let entry = ICalendarEntry::new(ICalendarProperty::Rrule).with_value(rule);
     replace(event, entry);
     Ok(())
+}
+
+/// The WKST of a weekly rule that replaces the weekly rule of `event`: the old one, as it
+/// decides which weeks an interval skips. If the days of such a rule moved with the start (see
+/// [`follow_weekdays`]), the week moves along, so that the days in one week stay together.
+fn week_start(
+    event: &ICalendarComponent,
+    before: &EventDraft,
+    after: &EventDraft,
+) -> Option<ICalendarWeekday> {
+    let old = event
+        .properties(&ICalendarProperty::Rrule)
+        .find_map(|entry| match entry.values.first() {
+            Some(ICalendarValue::RecurrenceRule(rule)) => Some(rule),
+            _ => None,
+        })?;
+    let repeat = after.repeat.as_ref()?;
+    if old.freq != ICalendarFrequency::Weekly || repeat.frequency != Frequency::Weekly {
+        return None;
+    }
+    let days = moved_days(before, after).rem_euclid(7);
+    let followed = before.repeat.as_ref().is_some_and(|before| {
+        before.weekdays.len() == repeat.weekdays.len()
+            && before
+                .weekdays
+                .iter()
+                .zip(&repeat.weekdays)
+                .all(|(old, new)| (i64::from(*old) + days) % 7 == i64::from(*new))
+    });
+    if days == 0 || !followed || repeat.interval <= 1 || repeat.weekdays.len() <= 1 {
+        return old.wkst;
+    }
+    let first = day_number(old.wkst.unwrap_or(ICalendarWeekday::Monday));
+    u8::try_from((i64::from(first) + days) % 7)
+        .ok()
+        .map(weekday)
 }
 
 fn rule_of(repeat: &Repeat, draft: &EventDraft) -> Result<ICalendarRecurrenceRule, String> {
@@ -955,13 +1035,37 @@ fn repeat_of(event: &ICalendarComponent, zone: Option<Tz>) -> (Option<Repeat>, b
     let [rule] = rules.as_slice() else {
         return (None, !rules.is_empty() || is_recurring(event));
     };
-    match simple_repeat(rule, zone) {
+    let start = event
+        .property(&ICalendarProperty::Dtstart)
+        .and_then(|entry| entry.values.first()?.as_partial_date_time())
+        .and_then(|value| local(value, zone));
+    match simple_repeat(rule, start, zone) {
         Some(repeat) if !event.has_property(&ICalendarProperty::Rdate) => (Some(repeat), false),
         _ => (None, true),
     }
 }
 
-fn simple_repeat(rule: &ICalendarRecurrenceRule, zone: Option<Tz>) -> Option<Repeat> {
+/// The last day of a rule that ends at `until`, for a series starting at `start`: the day
+/// before if it ends earlier in the day than its occurrences start.
+fn last_day(
+    until: &PartialDateTime,
+    start: Option<NaiveDateTime>,
+    zone: Option<Tz>,
+) -> Option<NaiveDate> {
+    let end = local(until, zone)?;
+    let day = end.date();
+    if until.has_time() && start.is_some_and(|start| end.time() < start.time()) {
+        day.pred_opt()
+    } else {
+        Some(day)
+    }
+}
+
+fn simple_repeat(
+    rule: &ICalendarRecurrenceRule,
+    start: Option<NaiveDateTime>,
+    zone: Option<Tz>,
+) -> Option<Repeat> {
     let frequency = match rule.freq {
         ICalendarFrequency::Daily => Frequency::Daily,
         ICalendarFrequency::Weekly => Frequency::Weekly,
@@ -985,7 +1089,9 @@ fn simple_repeat(rule: &ICalendarRecurrenceRule, zone: Option<Tz>) -> Option<Rep
         return None;
     }
     let end = match (&rule.until, rule.count) {
-        (Some(until), _) => RepeatEnd::Until(local(until, zone)?.format(DATE).to_string()),
+        (Some(until), _) => {
+            RepeatEnd::Until(last_day(until, start, zone)?.format(DATE).to_string())
+        }
         (None, Some(count)) => RepeatEnd::Count(count),
         (None, None) => RepeatEnd::Never,
     };
@@ -1302,6 +1408,80 @@ mod tests {
                 utc_of("2026-06-06 22:30"),
             ]
         );
+    }
+
+    /// An event on Sunday 4 January 2026, 18:00 in Berlin, repeating by `rule`.
+    fn sundays(rule: &str) -> String {
+        new_event(&draft("2026-01-04T18:00", "2026-01-04T19:00"), NOW)
+            .expect("new")
+            .replace("END:VEVENT", &format!("RRULE:{rule}\r\nEND:VEVENT"))
+    }
+
+    fn starts(text: &str) -> Vec<i64> {
+        occurrences(text).iter().map(|(start, _)| *start).collect()
+    }
+
+    #[test]
+    fn a_new_time_keeps_the_first_day_of_the_week_of_the_rule() {
+        let text = sundays("FREQ=WEEKLY;COUNT=4;INTERVAL=2;BYDAY=TU,SU;WKST=SU");
+        let mut later = super::draft(&text, 1, None).expect("series");
+        (later.start, later.end) = ("2026-01-04T20:00".to_owned(), "2026-01-04T21:00".to_owned());
+        let edited = edit_series(&text, &later, NOW + 60).expect("edit");
+        assert!(edited.contains("WKST=SU"), "{edited}");
+        let two_hours_later: Vec<i64> = starts(&text).iter().map(|start| start + 7_200).collect();
+        assert_eq!(starts(&edited), two_hours_later);
+
+        // It says nothing about a rule that is no longer weekly.
+        if let Some(repeat) = &mut later.repeat {
+            (repeat.frequency, repeat.weekdays) = (Frequency::Daily, Vec::new());
+        }
+        let edited = edit_series(&text, &later, NOW + 60).expect("edit");
+        assert!(!edited.contains("WKST"), "{edited}");
+    }
+
+    #[test]
+    fn the_days_of_one_week_stay_together_when_a_fortnightly_series_moves() {
+        let text = new_event(&draft("2026-01-05T18:00", "2026-01-05T19:00"), NOW)
+            .expect("new")
+            .replace(
+                "END:VEVENT",
+                "RRULE:FREQ=WEEKLY;COUNT=4;INTERVAL=2;BYDAY=MO,FR\r\nEND:VEVENT",
+            );
+        let mut moved = super::draft(&text, 1, None).expect("series");
+        (moved.start, moved.end) = ("2026-01-04T18:00".to_owned(), "2026-01-04T19:00".to_owned());
+        let edited = edit_series(&text, &moved, NOW + 60).expect("edit");
+        let a_day_earlier: Vec<i64> = starts(&text).iter().map(|start| start - 86_400).collect();
+        assert_eq!(starts(&edited), a_day_earlier, "{edited}");
+    }
+
+    #[test]
+    fn a_rule_ending_before_the_last_days_occurrence_gains_none_by_an_edit() {
+        // 1:00 on 7 January in Berlin: the last occurrence is on the 6th.
+        let text = sundays("FREQ=DAILY;UNTIL=20260107T000000Z");
+        let mut later = super::draft(&text, 1, None).expect("series");
+        assert_eq!(
+            later.repeat.as_ref().map(|repeat| repeat.end.clone()),
+            Some(RepeatEnd::Until("2026-01-06".to_owned()))
+        );
+        (later.start, later.end) = ("2026-01-04T20:00".to_owned(), "2026-01-04T21:00".to_owned());
+        let edited = edit_series(&text, &later, NOW + 60).expect("edit");
+        assert_eq!(starts(&text).len(), 3);
+        assert_eq!(starts(&edited).len(), 3, "{edited}");
+    }
+
+    #[test]
+    fn an_override_for_an_answer_is_at_the_time_of_its_occurrence() {
+        let text = sundays("FREQ=WEEKLY;COUNT=3");
+        let second = instance_at(&text, utc_of("2026-01-11 17:00"), false).expect("second");
+        let (answered, _) = with_override(&text, &second).expect("override");
+        let seen = |text: &str| -> Vec<(i64, i64)> {
+            read(text, window())
+                .occurrences
+                .iter()
+                .map(|occurrence| (occurrence.start, occurrence.end))
+                .collect()
+        };
+        assert_eq!(seen(&answered.to_string()), seen(&text));
     }
 
     #[test]

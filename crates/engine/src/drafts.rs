@@ -711,7 +711,6 @@ fn delete_copy_later(
 struct DraftToSave {
     revision: i64,
     mailbox: hermod_store::StoredMailbox,
-    uid_validity: Option<hermod_core::UidValidity>,
     raw: Vec<u8>,
     message_id: String,
     /// The copy on the server it replaces (its deletion is queued once the new one is there).
@@ -743,7 +742,6 @@ pub(crate) async fn replay_save<C: Connector>(
             let fields: DraftFields = serde_json::from_str(&stored.fields)?;
             Ok::<_, Error>(Some(DraftToSave {
                 revision: stored.revision,
-                uid_validity: store.sync_state(mailbox.id)?.uid_validity,
                 mailbox,
                 raw: store.draft_raw(draft)?,
                 message_id: fields.message_id,
@@ -754,6 +752,10 @@ pub(crate) async fn replay_save<C: Connector>(
     let Some(loaded) = loaded else {
         return drop_save(context, draft).await;
     };
+    // The UIDVALIDITY before the APPEND, from the server (the store has none before the first
+    // sync): a UID is deleted only while it is still the mailbox's, and it never comes back, so
+    // the mailbox was not renumbered since then and the UID is still this copy's.
+    let status = session.select(&loaded.mailbox.name).await?;
     let flags = ["\\Draft".to_owned(), "\\Seen".to_owned()];
     let uid = session
         .append(&loaded.mailbox.name, &flags, &loaded.raw)
@@ -761,7 +763,7 @@ pub(crate) async fn replay_save<C: Connector>(
     let copy = uid.map(|uid| ServerCopy {
         mailbox: loaded.mailbox.id,
         uid,
-        uid_validity: loaded.uid_validity,
+        uid_validity: status.uid_validity,
     });
     let account = context.account.id.clone();
     let revision = loaded.revision;
@@ -769,8 +771,8 @@ pub(crate) async fn replay_save<C: Connector>(
         .store
         .try_run(move |store| record_copy(store, &account, draft, revision, copy))
         .await?;
-    match uid {
-        Some(uid) => remove_strays(session, context, &loaded, uid).await,
+    match copy {
+        Some(copy) => remove_strays(session, context, &loaded, copy).await,
         None => Ok(()),
     }
 }
@@ -781,15 +783,19 @@ pub(crate) async fn replay_save<C: Connector>(
 /// (already queued for deletion): another client may keep its own edit of the same draft
 /// under the same Message-ID (an adopted draft keeps the other client's), and the server's
 /// search may match loosely. A copy of an earlier state whose answer was lost stays: one copy
-/// too many is better than losing someone's edit.
+/// too many is better than losing someone's edit. Nothing goes if the mailbox was renumbered
+/// since the APPEND: `kept` no longer names the new copy then.
 async fn remove_strays<C: Connector>(
     session: &mut C::Session,
     context: &ActorContext<C>,
     saved: &DraftToSave,
-    kept: hermod_imap::Uid,
+    kept: ServerCopy,
 ) -> Result<(), Error> {
-    session.select(&saved.mailbox.name).await?;
-    let (mailbox, uid_validity) = (saved.mailbox.id, saved.uid_validity);
+    let uid_validity = session.select(&saved.mailbox.name).await?.uid_validity;
+    if uid_validity.is_none() || uid_validity != kept.uid_validity {
+        return Ok(());
+    }
+    let mailbox = saved.mailbox.id;
     let replaced = saved
         .previous
         .filter(|copy| copy.mailbox == mailbox && copy.uid_validity == uid_validity)
@@ -806,7 +812,7 @@ async fn remove_strays<C: Connector>(
     };
     let candidates: Vec<hermod_imap::Uid> = found
         .into_iter()
-        .filter(|uid| *uid != kept && Some(*uid) != replaced)
+        .filter(|uid| *uid != kept.uid && Some(*uid) != replaced)
         .collect();
     let strays: Vec<ServerCopy> = identical_copies(session, &candidates, &saved.raw)
         .await?
