@@ -18,10 +18,10 @@ use hermod_protocol::{
     AppInfo, AutocryptAdvice, CalendarOverrideChange, CalendarSummary, CancelAction, ComposeDraft,
     ComposeOpen, DavAccountSummary, DavCollectionDefault, DavCollectionSync, DisplayMessage,
     FailedMail, FoundKey, GeneralSettings, HtmlPreference, HtmlScope, Identity, Invitation,
-    InvitationResponse, MailLayout, MailboxSummary, MessageAuthentication, MessageFilter,
+    InvitationResponse, LastView, MailLayout, MailboxSummary, MessageAuthentication, MessageFilter,
     MessageSort, MessageSummary, NewAccount, NewDavAccount, PinnedKey, ProtectionScheme,
     RecipientKeyStatus, RecipientSuggestion, ReplyKind, SchemeChoice, SearchPage, SearchRequest,
-    SenderCrypto, Signature,
+    SenderCrypto, Signature, SmartInbox,
 };
 use tauri::{AppHandle, Manager, State};
 
@@ -514,6 +514,21 @@ pub(crate) async fn list_message_ids(
     triage::message_ids(&state.engine, mailbox, listing).await
 }
 
+/// The message ids of All unread in the list's order: the unread mail of its folders that
+/// passes `filter`, and those of `keep` still there though they are read by now (those of
+/// `selected` whatever marks the filter asks for).
+#[tauri::command]
+pub(crate) async fn list_all_unread(
+    state: State<'_, AppState>,
+    sort: MessageSort,
+    filter: MessageFilter,
+    keep: Vec<i64>,
+    selected: Vec<i64>,
+) -> CommandResult<Vec<i64>> {
+    let listing = triage::Listing { sort, filter, keep };
+    triage::all_unread_ids(&state.engine, listing, &selected).await
+}
+
 /// The rows of a list page, by their message ids (in no particular order).
 #[tauri::command]
 pub(crate) async fn list_message_summaries(
@@ -861,6 +876,36 @@ pub(crate) async fn set_general_settings(
     settings: GeneralSettings,
 ) -> CommandResult<()> {
     settings::set_general_settings(&state.engine, settings).await
+}
+
+/// The settings of All unread.
+#[tauri::command]
+pub(crate) fn smart_inbox(state: State<'_, AppState>) -> SmartInbox {
+    state.engine.smart_inbox()
+}
+
+/// Changes and saves the settings of All unread.
+#[tauri::command]
+pub(crate) async fn set_smart_inbox(
+    state: State<'_, AppState>,
+    settings: SmartInbox,
+) -> CommandResult<()> {
+    Ok(state.engine.set_smart_inbox(settings).await?)
+}
+
+/// The view that was open when Hermod was closed; None at a first start.
+#[tauri::command]
+pub(crate) async fn last_view(state: State<'_, AppState>) -> CommandResult<Option<LastView>> {
+    Ok(state.engine.last_view().await)
+}
+
+/// Keeps the open view for the next start.
+#[tauri::command]
+pub(crate) async fn save_last_view(
+    state: State<'_, AppState>,
+    view: LastView,
+) -> CommandResult<()> {
+    Ok(state.engine.save_last_view(view).await?)
 }
 
 /// Changes and saves only the mail layout, the list height above the reader, the sidebar

@@ -90,6 +90,10 @@ pub fn run() {
             commands::update_account,
             commands::general_settings,
             commands::set_general_settings,
+            commands::smart_inbox,
+            commands::set_smart_inbox,
+            commands::last_view,
+            commands::save_last_view,
             commands::set_mail_layout,
             commands::account_form,
             commands::set_identities,
@@ -178,6 +182,7 @@ pub fn run() {
             commands::undo_send,
             commands::undo_seconds,
             commands::list_message_ids,
+            commands::list_all_unread,
             commands::list_message_summaries,
             commands::pending_changes,
             commands::reply_draft,
@@ -618,6 +623,24 @@ mod tests {
             }),
             "{others:?}"
         );
+    }
+
+    /// The lists over a mailbox's mail and the view of the next start are the main window's:
+    /// a compose or message window neither lists the unread nor saves over what was open.
+    #[test]
+    fn all_unread_and_the_last_view_belong_to_the_main_window() {
+        let (commands, _) = granted(include_str!("../capabilities/main.json"));
+        for command in [
+            "list_all_unread",
+            "smart_inbox",
+            "set_smart_inbox",
+            "last_view",
+            "save_last_view",
+        ] {
+            assert!(commands.contains(command), "{command}");
+            assert!(!COMPOSE.contains(&command), "{command}");
+            assert!(!MESSAGE.contains(&command), "{command}");
+        }
     }
 
     /// The Linux windows' `app_id` names the bundles' desktop file, whose `StartupWMClass` is the

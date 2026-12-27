@@ -113,6 +113,19 @@ pub(crate) async fn message_ids<C: Connector>(
     Ok(ids.into_iter().map(|id| id.0).collect())
 }
 
+/// The message ids of All unread in its order.
+pub(crate) async fn all_unread_ids<C: Connector>(
+    engine: &Engine<C>,
+    listing: Listing,
+    selected: &[i64],
+) -> CommandResult<Vec<i64>> {
+    let Listing { sort, filter, keep } = listing;
+    let listed = engine
+        .all_unread_ids(sort, filter, ids(&keep), ids(selected))
+        .await?;
+    Ok(listed.into_iter().map(|id| id.0).collect())
+}
+
 /// The summaries of the messages of a list page, by their ids (those gone are left out).
 pub(crate) async fn message_summaries<C: Connector>(
     engine: &Engine<C>,
