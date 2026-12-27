@@ -5,9 +5,9 @@
 
 use hermod_engine::fake::{FakeConnector, FakeServer, QRESYNC};
 use hermod_engine::{
-    AccountConfig, AccountId, BodyDownload, ConnectionSecurity, DownloadOptions, DownloadPolicy,
-    Engine, EngineEvent, EngineSettings, FolderDownload, FreeSpaceRequest, ImapServer, Incoming,
-    MailboxId, MessageId, ServerSearchRequest,
+    AccountConfig, AccountId, BodyDownload, Config, ConnectionSecurity, DownloadOptions,
+    DownloadPolicy, Engine, EngineEvent, EngineSettings, FolderDownload, FreeSpaceRequest,
+    ImapServer, Incoming, MailboxId, MessageId, ServerSearchRequest,
 };
 use hermod_imap::{SpecialUse, Uid};
 use hermod_protocol::{SearchRequest, SearchScope};
@@ -552,4 +552,48 @@ async fn a_folder_export_leaves_headers_only_mail_out_and_names_it() {
     assert!(text.contains("Subject: kept"), "{text}");
     assert!(!text.contains("Subject: header"), "{text}");
     assert_eq!(headers_only(&engine).await, 1);
+}
+
+#[tokio::test]
+async fn the_options_survive_a_restart_and_the_next_save() {
+    let server = FakeServer::new(QRESYNC);
+    let data_dir = tempfile::tempdir().expect("data dir");
+    let config_dir = tempfile::tempdir().expect("config dir");
+    let config_file = config_dir.path().join("accounts.toml");
+    let chosen = policy(BodyDownload::Headers, None, None);
+    Config {
+        accounts: vec![account()],
+        downloads: vec![chosen.clone()],
+        ..Config::default()
+    }
+    .save(&config_file)
+    .expect("write accounts file");
+    // As the app starts: it reads the file itself and hands the engine what it read.
+    let start = || {
+        Engine::from_config(
+            data_dir.path(),
+            Config::load(&config_file).expect("read accounts file"),
+            config_file.clone(),
+            FakeConnector(server.clone()),
+            EngineSettings::default(),
+        )
+        .expect("open engine")
+    };
+
+    let engine = start();
+    assert_eq!(
+        engine.download_options(&account_id()).expect("options"),
+        chosen
+    );
+    // Another setting saves the whole file: the options stay in it.
+    let general = engine.general_settings().await.expect("general settings");
+    engine
+        .set_general_settings(general)
+        .await
+        .expect("save settings");
+    drop(engine);
+    assert_eq!(
+        start().download_options(&account_id()).expect("options"),
+        chosen
+    );
 }

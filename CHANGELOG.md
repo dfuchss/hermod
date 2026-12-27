@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Clear spam** in the context menu of the Junk (or Spam) folder moves all its mail to Trash, with Undo
 
+### Fixed
+
+- What an account downloads (Settings → Storage) still applies after a restart; before, Hermod went back to downloading everything, and the next change of the settings removed the choice from the accounts file
+
 ## [0.1.3] - 2026-12-22
 
 ### Added

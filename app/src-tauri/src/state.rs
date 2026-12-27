@@ -98,19 +98,19 @@ impl AppState {
         let default_data_dir = Paths::platform()?.data_dir;
         #[cfg(feature = "demo")]
         let default_data_dir = paths.data_dir.clone();
-        let preferences = config.preferences();
         let settings = EngineSettings {
-            undo_window: preferences.undo.window(),
+            undo_window: config.preferences().undo.window(),
             #[cfg(feature = "demo")]
             download_limits: crate::demo::DOWNLOAD_LIMITS,
             ..EngineSettings::default()
         };
-        let mut engine = Engine::open(&paths.data_dir, config.accounts, connector, settings)?
-            .with_dav_accounts(config.dav)?
-            .with_identities(config.identities)
-            .with_signatures(config.signatures)
-            .with_rules(config.rules)
-            .keeping_config_file(paths.config_file.clone(), preferences);
+        let mut engine = Engine::from_config(
+            &paths.data_dir,
+            config,
+            paths.config_file.clone(),
+            connector,
+            settings,
+        )?;
         if let Some(backend) = crypto.openpgp {
             engine = engine.with_crypto(backend);
         }
