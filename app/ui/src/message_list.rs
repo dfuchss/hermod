@@ -761,7 +761,9 @@ fn near_end(rows: &[(usize, i64)], listed: usize) -> bool {
 /// The identity of a source: the same mailbox or search, whatever its counts and revision.
 fn identity(source: Option<&ListSource>) -> Option<(String, String)> {
     match source {
-        Some(ListSource::Mailbox(mailbox)) => Some((mailbox.account.clone(), mailbox.name.clone())),
+        Some(ListSource::Mailbox(mailbox)) => {
+            Some((mailbox.account.clone(), mailbox.id.to_string()))
+        }
         // No account has an empty id.
         Some(ListSource::AllUnread(_)) => Some((String::new(), String::new())),
         Some(ListSource::Search(search)) => Some((

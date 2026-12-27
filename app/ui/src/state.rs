@@ -82,6 +82,18 @@ impl OpenMailbox {
     pub(crate) fn is(&self, account: &str, name: &str) -> bool {
         self.account == account && self.name == name
     }
+
+    /// This mailbox among the `mailboxes` of its account: a rename here changes its name but
+    /// not its id; listed anew, it has another id under its name.
+    pub(crate) fn find_in<'a>(
+        &self,
+        mailboxes: &'a [MailboxSummary],
+    ) -> Option<&'a MailboxSummary> {
+        mailboxes
+            .iter()
+            .find(|mailbox| mailbox.id == self.id)
+            .or_else(|| mailboxes.iter().find(|mailbox| mailbox.name == self.name))
+    }
 }
 
 /// Whether the INBOX of `account`, just synced for the first time, opens instead of `open`:
@@ -822,10 +834,7 @@ impl Ui {
                 }
             }
             Some(open) if open.account == account => {
-                if let Some(current) = mailboxes
-                    .iter()
-                    .find(|mailbox| open.is(account, &mailbox.name))
-                {
+                if let Some(current) = open.find_in(&mailboxes) {
                     let mut updated = OpenMailbox::of(current);
                     updated.revision = open.revision + u32::from(changed);
                     if updated != open {
@@ -1059,8 +1068,8 @@ impl Ui {
             if let Some((account, changed)) = reload {
                 self.load_mailboxes(&account, changed).await;
             }
-            if let Some(account) = ended {
-                self.restore_ends(&account);
+            if let Some((account, finished)) = ended {
+                self.restore_ends(&account, finished);
             }
         });
     }

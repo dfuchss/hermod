@@ -17,15 +17,10 @@ use crate::state::{OpenMailbox, Screen, Ui};
 use crate::tauri::call;
 use hermod_protocol::{EngineEvent, LastFolder, LastScreen, LastView, MailboxSummary};
 use leptos::prelude::*;
-use std::time::Duration;
 
 crate::tauri::commands! {
     fn save_last_view(view: &LastView) -> ();
 }
-
-/// How long the view stays as it is before it is saved: a walk through the list with the
-/// arrow keys is one save.
-const SAVE_PAUSE: Duration = Duration::from_millis(400);
 
 /// What has not come back yet.
 #[derive(Clone, Copy)]
@@ -36,14 +31,17 @@ pub(crate) struct Restore {
     /// The accounts' mailboxes are loading for the first time: no INBOX opens in place of a
     /// folder that may still come.
     starting: RwSignal<bool>,
-    /// The folder came back and the user has not picked another since: when the first sync
-    /// finds it gone, the first Inbox opens.
+    /// The folder came back and the user has not picked another since: it stays open whichever
+    /// INBOX is synced first.
     reopened: RwSignal<bool>,
+    /// The account of the folder that came back until its first sync: when that finds the
+    /// folder gone, the first Inbox opens.
+    unverified: RwSignal<Option<String>>,
     /// The message came back and was not clicked yet: it does not count as opened.
     unopened: RwSignal<Option<i64>>,
-    /// The view as it was saved last.
+    /// The view as the backend has it for sure; None while a save is on its way or failed.
     saved: StoredValue<Option<LastView>>,
-    /// The latest save that waits ([`SAVE_PAUSE`]).
+    /// The latest save.
     save: StoredValue<u32>,
 }
 
@@ -66,6 +64,7 @@ impl Restore {
             message: RwSignal::new(None),
             starting: RwSignal::new(false),
             reopened: RwSignal::new(false),
+            unverified: RwSignal::new(None),
             unopened: RwSignal::new(None),
             saved: StoredValue::new(None),
             save: StoredValue::new(0),
@@ -93,6 +92,7 @@ impl Restore {
     pub(crate) fn folder_chosen(self) {
         self.drop_folder();
         self.reopened.set(false);
+        self.unverified.set(None);
     }
 
     /// `screen` is shown: another one no longer comes back, nor a message to a screen without
@@ -155,19 +155,35 @@ impl Restore {
     }
 }
 
-/// The account whose sync `event` ends: a folder to reopen that did not come with it is gone.
-pub(crate) fn ended_sync(event: &EngineEvent) -> Option<String> {
+/// The account whose sync `event` ends, and whether it succeeded.
+pub(crate) fn ended_sync(event: &EngineEvent) -> Option<(String, bool)> {
     match event {
-        EngineEvent::SyncFinished { account } | EngineEvent::SyncFailed { account, .. } => {
-            Some(account.clone())
-        }
+        EngineEvent::SyncFinished { account } => Some((account.clone(), true)),
+        EngineEvent::SyncFailed { account, .. } => Some((account.clone(), false)),
         _ => None,
     }
 }
 
 impl Ui {
-    /// Shows the calendar or the contacts again, once it is known that there are any.
+    /// Whether the user has not begun anything in the mail: no search, and no message open or
+    /// selected but the one that came back by itself.
+    fn untouched(self) -> bool {
+        let back = self.restore().unopened.get_untracked();
+        let own = |id: i64| Some(id) != back;
+        !self.message.get_untracked().is_some_and(own)
+            && self.query.with_untracked(String::is_empty)
+            && self.selection().with_untracked(|selection| {
+                selection.len() == 0 || selection.only().is_some_and(|id| !own(id))
+            })
+    }
+
+    /// Shows the calendar or the contacts again, once it is known that there are any, unless
+    /// the user is at work in the mail by then.
     pub(crate) fn restore_screen(self) {
+        if !self.untouched() {
+            self.restore().screen.set(None);
+            return;
+        }
         let screen = match self.restore().screen.get_untracked() {
             Some(LastScreen::Calendar) if !self.calendars().with_untracked(Vec::is_empty) => {
                 Screen::Calendar
@@ -216,8 +232,7 @@ impl Ui {
         let restore = self.restore();
         match restore.step(account, mailboxes) {
             Step::Open(mailbox) => {
-                let quiet = self.message.get_untracked().is_none()
-                    && self.query.with_untracked(String::is_empty);
+                let quiet = self.untouched();
                 let message = restore.message.get_untracked();
                 restore.drop_folder();
                 if !quiet {
@@ -227,6 +242,7 @@ impl Ui {
                 self.open_mailbox(&mailbox);
                 restore.message.set(message);
                 restore.reopened.set(true);
+                restore.unverified.set(Some(account.to_owned()));
                 true
             }
             Step::Wait => true,
@@ -235,12 +251,12 @@ impl Ui {
     }
 
     /// The reopened folder is no longer among the `mailboxes` of its `account` (renamed or
-    /// deleted while Hermod was closed, as the first sync found): the first Inbox opens.
+    /// deleted elsewhere while Hermod was closed, as the first sync found): the first Inbox
+    /// opens. Renamed here, it has kept its id and stays.
     fn leave_vanished(self, account: &str, mailboxes: &[MailboxSummary]) -> bool {
-        let gone = |open: &OpenMailbox| {
-            open.account == account && !mailboxes.iter().any(|it| it.name == open.name)
-        };
-        if !self.restore().reopened.get_untracked()
+        let gone =
+            |open: &OpenMailbox| open.account == account && open.find_in(mailboxes).is_none();
+        if self.restore().unverified.with_untracked(Option::is_none)
             || !self
                 .mailbox
                 .with_untracked(|open| open.as_ref().is_some_and(gone))
@@ -248,6 +264,7 @@ impl Ui {
             return false;
         }
         self.restore().reopened.set(false);
+        self.restore().unverified.set(None);
         let Some(inbox) = self.first_inbox() else {
             return false;
         };
@@ -279,10 +296,18 @@ impl Ui {
         }
     }
 
-    /// A sync of `account` ended (its mailboxes were loaded after it): a folder that did not
-    /// come with it is gone.
-    pub(crate) fn restore_ends(self, account: &str) {
+    /// A sync of `account` ended (its mailboxes were loaded after it), `finished` or failed: a
+    /// folder that did not come with it is gone, and one that was still there is no longer
+    /// watched once a sync finished.
+    pub(crate) fn restore_ends(self, account: &str, finished: bool) {
         let restore = self.restore();
+        if finished
+            && restore
+                .unverified
+                .with_untracked(|of| of.as_deref() == Some(account))
+        {
+            restore.unverified.set(None);
+        }
         let waits = restore.folder.with_untracked(|folder| {
             matches!(folder, Some(LastFolder::Mailbox { account: of, .. }) if of == account)
         });
@@ -347,8 +372,9 @@ fn view_now(ui: Ui) -> Option<LastView> {
     })
 }
 
-/// Saves the view whenever it changed and stayed so for [`SAVE_PAUSE`]: the app may end
-/// without being closed. Only the main window does.
+/// Hands every change of the view to the backend at once, which waits for a pause before it
+/// writes and does not wait when the app quits (a page is not told of that in time). Only the
+/// main window does.
 pub(crate) fn keep(ui: Ui) {
     let restore = ui.restore();
     Effect::new(move |_| {
@@ -373,21 +399,17 @@ pub(crate) fn keep(ui: Ui) {
         {
             return;
         }
-        set_timeout(
-            move || {
-                if restore.save.try_get_value() != Some(mine) {
-                    return;
+        restore.saved.set_value(None);
+        leptos::task::spawn_local(async move {
+            match save_last_view(&view).await {
+                Ok(()) if restore.save.try_get_value() == Some(mine) => {
+                    restore.saved.set_value(Some(view));
                 }
-                restore.saved.set_value(Some(view.clone()));
-                leptos::task::spawn_local(async move {
-                    if let Err(error) = save_last_view(&view).await {
-                        // Nothing the user could do about it, and nothing is lost but this.
-                        leptos::logging::warn!("the open view was not saved: {error}");
-                    }
-                });
-            },
-            SAVE_PAUSE,
-        );
+                Ok(()) => {}
+                // Nothing the user could do about it, and nothing is lost but this.
+                Err(error) => leptos::logging::warn!("the open view was not saved: {error}"),
+            }
+        });
     });
 }
 
@@ -443,6 +465,18 @@ mod tests {
             },
             message: Some(7),
         }
+    }
+
+    fn people() -> Vec<hermod_protocol::AddressBookSummary> {
+        vec![hermod_protocol::AddressBookSummary {
+            id: 1,
+            account: "cloud".to_owned(),
+            name: "People".to_owned(),
+            contact_count: 2,
+            read_only: false,
+            default: true,
+            local: false,
+        }]
     }
 
     /// An app that starts with `last` as the view to come back, its accounts loaded.
@@ -550,7 +584,7 @@ mod tests {
             assert!(start.has_open("work", "INBOX"));
             // Message 7 is none of this list's, even if it had the id.
             assert!(!start.ui.restore_message(true, &[7]));
-            start.ui.restore_ends("work");
+            start.ui.restore_ends("work", true);
             assert!(untrack(|| view_now(start.ui)).is_some(), "saved again");
         }
     }
@@ -570,8 +604,14 @@ mod tests {
         assert_eq!(late(|_| {}), "Members");
         assert_eq!(late(|ui| ui.message.set(Some(1))), "INBOX");
         assert_eq!(late(|ui| ui.query.set("invoice".to_owned())), "INBOX");
+        let several = |ui: Ui| {
+            let mut selection = Selection::single(1);
+            selection.toggle(2);
+            ui.selection().set(selection);
+        };
+        assert_eq!(late(several), "INBOX");
         assert_eq!(late(|ui| ui.choose_mailbox(&work()[1])), "Atlas");
-        assert_eq!(late(|ui| ui.restore_ends("club")), "INBOX");
+        assert_eq!(late(|ui| ui.restore_ends("club", false)), "INBOX");
     }
 
     /// Renamed or deleted while Hermod was closed: it is there until the first sync.
@@ -583,6 +623,46 @@ mod tests {
         let renamed = vec![club().remove(0), mailbox("club", 8, "People")];
         start.ui.take_mailboxes("club", renamed, true);
         assert!(start.has_open("work", "INBOX"));
+    }
+
+    /// Its id stays, so it stays open under its new name, which is saved.
+    #[test]
+    fn a_folder_renamed_here_stays_open() {
+        for last in [Some(in_folder("club", "Members")), None] {
+            let by_hand = last.is_none();
+            let start = Start::new(last, false);
+            start.mailboxes(work(), club());
+            if by_hand {
+                start.ui.choose_mailbox(&club()[1]);
+                start.ui.message.set(Some(7));
+            } else {
+                assert!(start.ui.restore_message(true, &[7]));
+            }
+            let renamed = vec![club().remove(0), mailbox("club", 4, "Friends/Members")];
+            start.ui.take_mailboxes("club", renamed, false);
+            assert!(start.has_open("club", "Friends/Members"));
+            assert_eq!(start.ui.message.get_untracked(), Some(7));
+            assert_eq!(
+                untrack(|| view_now(start.ui)),
+                Some(in_folder("club", "Friends/Members"))
+            );
+        }
+    }
+
+    /// Only the first sync that succeeds says whether it was gone when Hermod started.
+    #[test]
+    fn a_folder_deleted_after_the_first_sync_does_not_open_the_inbox() {
+        let after = |finished| {
+            let start = Start::new(Some(in_folder("club", "Members")), false);
+            start.mailboxes(work(), club());
+            start.ui.restore_ends("club", finished);
+            start
+                .ui
+                .take_mailboxes("club", vec![club().remove(0)], true);
+            start.open().unwrap().1
+        };
+        assert_eq!(after(true), "Members");
+        assert_eq!(after(false), "INBOX");
     }
 
     #[test]
@@ -629,22 +709,34 @@ mod tests {
         assert_eq!(start.ui.screen().get_untracked(), Screen::Mail);
 
         let start = Start::new(Some(last.clone()), false);
-        start
-            .ui
-            .address_books()
-            .set(vec![hermod_protocol::AddressBookSummary {
-                id: 1,
-                account: "cloud".to_owned(),
-                name: "People".to_owned(),
-                contact_count: 2,
-                read_only: false,
-                default: true,
-                local: false,
-            }]);
+        start.ui.address_books().set(people());
         start.ui.restore_screen();
         assert_eq!(start.ui.screen().get_untracked(), Screen::Contacts);
         start.mailboxes(work(), club());
         assert_eq!(untrack(|| view_now(start.ui)), Some(last.clone()));
+
+        // Nor does it cover what the user began in the mail; the message that came back by
+        // itself is none of that.
+        let after = |begin: fn(Ui)| {
+            let start = Start::new(Some(in_folder("work", "Atlas")), false);
+            start.mailboxes(work(), club());
+            start.ui.restore().screen.set(Some(LastScreen::Contacts));
+            start.ui.address_books().set(people());
+            begin(start.ui);
+            start.ui.restore_screen();
+            start.ui.screen().get_untracked()
+        };
+        assert_eq!(after(|_| {}), Screen::Contacts);
+        assert_eq!(
+            after(|ui| assert!(ui.restore_message(true, &[7]))),
+            Screen::Contacts
+        );
+        assert_eq!(after(|ui| ui.message.set(Some(1))), Screen::Mail);
+        assert_eq!(after(|ui| ui.query.set("invoice".to_owned())), Screen::Mail);
+        assert_eq!(
+            after(|ui| ui.selection().set(Selection::single(1))),
+            Screen::Mail
+        );
 
         // The user opened the settings meanwhile: they stay.
         let start = Start::new(Some(last), false);
