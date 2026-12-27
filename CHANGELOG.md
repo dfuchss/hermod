@@ -10,6 +10,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **Clear spam** in the context menu of the Junk (or Spam) folder moves all its mail to Trash, with Undo
+- **All unread** above the accounts lists the unread mail of all accounts in one list, with the account and folder of each message. Switch it on in Settings → General, which also chooses the accounts and whether folders besides the inboxes take part. A message you read stays listed until you open another folder
+
+### Changed
+
+- Hermod opens with the view it was closed with (folder, All unread, calendar or contacts) and the message that was selected
 
 ## [0.1.3] - 2026-12-22
 
