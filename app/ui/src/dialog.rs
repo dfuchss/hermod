@@ -42,7 +42,12 @@ pub(crate) fn Modal(
         <dialog
             class=format!("dialog {class}")
             node_ref=dialog
-            on:close=move |_| on_close()
+            on:close=move |_| {
+                // The event comes late: by then the dialog can be open again, for something else.
+                if dialog.get_untracked().is_none_or(|element| !element.open()) {
+                    on_close();
+                }
+            }
             on:keydown=move |event| {
                 // A control that used Tab itself (or an inner dialog) has prevented the default.
                 if event.key() == "Tab"
