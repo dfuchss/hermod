@@ -2079,6 +2079,9 @@ button.status-badge:hover:not(:disabled), button.status-badge:active:not(:disabl
 .week-event:hover, .week-event:focus-visible {
   --event-fill: var(--event-fill-hover); z-index: 3; box-shadow: var(--shadow-md);
 }
+.week-event.cancelled:is(:hover, :focus-visible) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--calendar-bar) 40%, var(--surface-reader)), var(--shadow-md);
+}
 /* The text of an event that starts further up (or the day before) stays at the upper edge. */
 .week-event-text {
   position: sticky; top: 3px; z-index: 2; align-self: flex-start; display: flex; flex-direction: column; gap: 1px;
