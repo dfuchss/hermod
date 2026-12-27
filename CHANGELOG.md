@@ -56,6 +56,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Calendar colours that match the background (white, pale yellow, black, navy) are visible in the light and the dark theme, and cancelled events are readable
 - Events without a title say so everywhere, and titles written from right to left are cut at the right end
 
+### Fixed
+
+- What an account downloads (Settings → Storage) still applies after a restart; before, Hermod went back to downloading everything, and the next change of the settings removed the choice from the accounts file
+
 ## [0.1.3] - 2026-12-22
 
 ### Added

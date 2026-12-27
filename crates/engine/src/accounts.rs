@@ -37,6 +37,24 @@ impl<C: Connector> Engine<C> {
         settings: EngineSettings,
     ) -> Result<Self, Error> {
         let config = Config::load(config_file)?;
+        Self::from_config(
+            data_dir,
+            config,
+            config_file.to_owned(),
+            connector,
+            settings,
+        )
+    }
+
+    /// Like [`Self::from_config_file`] with the accounts file already read. The engine takes
+    /// everything in `config`: what it left out, its next save would drop from the file.
+    pub fn from_config(
+        data_dir: &Path,
+        config: Config,
+        config_file: PathBuf,
+        connector: C,
+        settings: EngineSettings,
+    ) -> Result<Self, Error> {
         let preferences = config.preferences();
         Ok(Self::open(data_dir, config.accounts, connector, settings)?
             .with_dav_accounts(config.dav)?
@@ -44,7 +62,7 @@ impl<C: Connector> Engine<C> {
             .with_signatures(config.signatures)
             .with_rules(config.rules)
             .with_downloads(config.downloads)
-            .keeping_config_file(config_file.to_owned(), preferences))
+            .keeping_config_file(config_file, preferences))
     }
 
     /// Keeps `path` in step with the accounts from now on (see [`Self::from_config_file`]);
