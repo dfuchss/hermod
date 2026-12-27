@@ -1,7 +1,9 @@
 //! UI state shared by the components (as a Leptos context) and how backend data flows into it.
 
+use crate::all_unread::{self, AllUnread};
 use crate::api;
 use crate::errors::{self, ErrorKind};
+use crate::restore::Restore;
 use crate::selection::Selection;
 use crate::status::{self, SyncStatus};
 use crate::toasts::{NewToast, ToastAction, ToastStack};
@@ -18,6 +20,8 @@ use std::time::Duration;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ListSource {
     Mailbox(OpenMailbox),
+    /// The unread mail of several accounts; the number is bumped to load it again.
+    AllUnread(u32),
     Search(SearchSpec),
 }
 
@@ -175,6 +179,8 @@ struct TriageState {
     /// only) kept from folder to folder, the quick filter's text until another folder opens;
     /// not saved.
     list_filter: RwSignal<MessageFilter>,
+    all_unread: AllUnread,
+    restore: Restore,
     dialog: RwSignal<Option<Dialog>>,
     toasts: RwSignal<ToastStack>,
     backend: RwSignal<Backend>,
@@ -197,6 +203,16 @@ impl Ui {
     /// Which messages a mailbox's list shows.
     pub(crate) fn list_filter(self) -> RwSignal<MessageFilter> {
         self.triage.get_value().list_filter
+    }
+
+    /// The view All unread.
+    pub(crate) fn all_unread(self) -> AllUnread {
+        self.triage.get_value().all_unread
+    }
+
+    /// What of the last time's view has yet to come back.
+    pub(crate) fn restore(self) -> Restore {
+        self.triage.get_value().restore
     }
 
     /// The triage dialog that is open.
@@ -320,10 +336,16 @@ impl Ui {
         self.dav.get_value().screen.read_only()
     }
 
+    /// The screen the settings return to; the one shown while they are closed.
+    pub(crate) fn workspace(self) -> ReadSignal<Screen> {
+        self.dav.get_value().workspace.read_only()
+    }
+
     /// Shows `screen` beside the sidebar. The agenda and the contacts take the reader's
     /// place, so the open message closes.
     pub(crate) fn show(self, screen: Screen) {
         let views = self.dav.get_value();
+        self.restore().screen_chosen(screen);
         if matches!(screen, Screen::Calendar | Screen::Contacts) {
             self.message.set(None);
         }
@@ -451,6 +473,8 @@ impl Ui {
                 selection: RwSignal::new(Selection::default()),
                 list: RwSignal::new(ListData::default()),
                 list_filter: RwSignal::new(MessageFilter::default()),
+                all_unread: AllUnread::new(),
+                restore: Restore::new(),
                 dialog: RwSignal::new(None),
                 toasts: RwSignal::new(ToastStack::default()),
                 backend: RwSignal::new(Backend::default()),
@@ -545,15 +569,22 @@ impl Ui {
     /// settings; the first account's INBOX no longer takes over when it finishes its first
     /// sync ([`takes_over_at_start`]).
     pub(crate) fn choose_mailbox(self, mailbox: &MailboxSummary) {
-        self.triage.get_value().mailbox_chosen.set(true);
+        self.mailbox_chosen();
         self.show(Screen::Mail);
         self.open_mailbox(mailbox);
+    }
+
+    /// The user picked what the list shows: no INBOX takes over at start.
+    pub(crate) fn mailbox_chosen(self) {
+        self.triage.get_value().mailbox_chosen.set(true);
+        self.restore().folder_chosen();
     }
 
     /// Whether `account`'s INBOX, just synced for the first time, replaces `open`
     /// ([`takes_over_at_start`]); never once the user picked a mailbox.
     fn inbox_takes_over(self, order: &[String], open: &OpenMailbox, account: &str) -> bool {
         !self.triage.get_value().mailbox_chosen.get_untracked()
+            && !self.folder_restored()
             && takes_over_at_start(order, open, account)
     }
 
@@ -561,12 +592,20 @@ impl Ui {
     /// an open agenda or the settings alone). Another folder than the open one starts without
     /// the quick filter's text (the marks filtered by stay).
     pub(crate) fn open_mailbox(self, mailbox: &MailboxSummary) {
-        self.query.set(String::new());
-        self.message.set(None);
-        self.selection().set(Selection::default());
         let other = self
             .mailbox
             .with_untracked(|open| open.as_ref().map(|open| open.id) != Some(mailbox.id));
+        self.reset_list(other);
+        self.all_unread().leave();
+        self.mailbox.set(Some(OpenMailbox::of(mailbox)));
+    }
+
+    /// Ends the search and the selection before a list opens; an `other` one than the open one
+    /// starts without the quick filter's text.
+    pub(crate) fn reset_list(self, other: bool) {
+        self.query.set(String::new());
+        self.message.set(None);
+        self.selection().set(Selection::default());
         if other
             && self
                 .list_filter()
@@ -574,7 +613,6 @@ impl Ui {
         {
             self.list_filter().update(|filter| filter.text.clear());
         }
-        self.mailbox.set(Some(OpenMailbox::of(mailbox)));
     }
 
     /// Opens the compose window with an empty draft from the account of the open folder (else
@@ -710,11 +748,16 @@ impl Ui {
         };
         self.accounts.set(accounts.clone());
         self.accounts_loaded.set(true);
+        self.restore_all_unread();
         self.load_failed_mail().await;
         self.load_calendars().await;
+        self.restore_screen();
         for account in accounts {
             self.load_mailboxes(&account.id, false).await;
         }
+        self.restore_settled();
+        // An account may be gone, and its mail with it.
+        self.all_unread().refresh();
     }
 
     /// Reloads what is visible after engine events were lost: accounts, failed mail, calendars
@@ -735,9 +778,20 @@ impl Ui {
     /// which INBOX wins is not known yet, and [`Self::load_accounts`] loads every account
     /// again in that order.
     pub(crate) async fn load_mailboxes(self, account: &str, changed: bool) {
-        let Some(mailboxes) = self.report(api::list_mailboxes(account).await) else {
-            return;
-        };
+        if let Some(mailboxes) = self.report(api::list_mailboxes(account).await) {
+            self.take_mailboxes(account, mailboxes, changed);
+        }
+    }
+
+    /// Shows the `mailboxes` of an account as [`Self::load_mailboxes`] loaded them.
+    pub(crate) fn take_mailboxes(
+        self,
+        account: &str,
+        mailboxes: Vec<MailboxSummary>,
+        changed: bool,
+    ) {
+        let restored =
+            self.accounts_loaded.get_untracked() && self.restore_folder(account, &mailboxes);
         let open = self.mailbox.get_untracked();
         let inbox = mailboxes.iter().find(|mailbox| mailbox.name == "INBOX");
         let had_inbox = self.mailboxes.with_untracked(|all| {
@@ -751,9 +805,16 @@ impl Ui {
         let quiet =
             self.message.get_untracked().is_none() && self.query.with_untracked(String::is_empty);
         let opens = self.accounts_loaded.get_untracked()
+            && !restored
+            && !self.all_unread().is_open_untracked()
             && open.as_ref().map_or(inbox.is_some(), |open| {
                 first_sync && quiet && self.inbox_takes_over(&order, open, account)
             });
+        let unread_changed = self.mailboxes.with_untracked(|all| {
+            let known = all.get(account).map_or(&[][..], Vec::as_slice);
+            all_unread::members_changed(known, &mailboxes)
+                || changed && mailboxes.iter().any(|mailbox| mailbox.in_all_unread)
+        });
         match open {
             _ if opens => {
                 if let Some(inbox) = inbox {
@@ -777,6 +838,9 @@ impl Ui {
         self.mailboxes.update(|all| {
             all.insert(account.to_owned(), mailboxes);
         });
+        if unread_changed {
+            self.all_unread().refresh();
+        }
     }
 
     /// An error the engine reported; repeats of it merge.
@@ -893,8 +957,8 @@ impl Ui {
         }
     }
 
-    /// A sync changed `mailbox` (or not): the account to reload if it is the open one; a
-    /// search runs again soon, as hits may have come, gone or changed anywhere.
+    /// A sync changed `mailbox` (or not): the account to reload if it is the open one, or All
+    /// unread is open and lists it; a search runs again soon, as hits may have come, gone or changed anywhere.
     fn mailbox_synced(
         self,
         account: String,
@@ -908,7 +972,14 @@ impl Ui {
         }
         let open = self
             .mailbox
-            .with_untracked(|open| open.as_ref().is_some_and(|open| open.is(&account, mailbox)));
+            .with_untracked(|open| open.as_ref().is_some_and(|open| open.is(&account, mailbox)))
+            || self.all_unread().is_open_untracked()
+                && self.mailboxes.with_untracked(|all| {
+                    all.get(&account)
+                        .into_iter()
+                        .flatten()
+                        .any(|known| known.name == mailbox && known.in_all_unread)
+                });
         (changed && open).then_some((account, true))
     }
 
@@ -945,6 +1016,7 @@ impl Ui {
         ) {
             leptos::task::spawn_local(self.load_pending());
         }
+        let ended = crate::restore::ended_sync(&event);
         let reload = match event {
             EngineEvent::MailboxSynced {
                 account,
@@ -983,9 +1055,14 @@ impl Ui {
             }
             _ => None,
         };
-        if let Some((account, changed)) = reload {
-            leptos::task::spawn_local(async move { self.load_mailboxes(&account, changed).await });
-        }
+        leptos::task::spawn_local(async move {
+            if let Some((account, changed)) = reload {
+                self.load_mailboxes(&account, changed).await;
+            }
+            if let Some(account) = ended {
+                self.restore_ends(&account);
+            }
+        });
     }
 }
 
@@ -1082,6 +1159,7 @@ mod tests {
             message_count: 0,
             unread_count: 0,
             synced: true,
+            in_all_unread: false,
         };
         let open = OpenMailbox::of(&personal);
         assert!(ui.inbox_takes_over(&order, &open, "Work"));

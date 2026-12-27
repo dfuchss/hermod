@@ -11,6 +11,7 @@ mod account_edit;
 mod actions;
 mod address_menu;
 mod agenda;
+mod all_unread;
 mod api;
 mod authentication;
 mod calendar_time;
@@ -61,6 +62,7 @@ mod reading;
 mod recipients;
 mod redirect_dialog;
 mod remote_images;
+mod restore;
 mod roles;
 mod row_menu;
 mod rule_editor;
@@ -120,6 +122,8 @@ fn connect(ui: Ui) {
         if let Some(states) = ui.report(api::connection_states().await) {
             ui.known_connections(states);
         }
+        ui.all_unread().load().await;
+        ui.restore().load().await;
         if let Some(seconds) = ui.report(api::undo_seconds().await) {
             ui.backend()
                 .update(|backend| backend.undo_window = std::time::Duration::from_secs(seconds));
@@ -281,6 +285,7 @@ fn App() -> impl IntoView {
     help::Help::provide();
     row_menu::RowMenus::provide();
     intro::Intro::provide();
+    restore::keep(ui);
     connect(ui);
     shortcuts::handle(ui);
     tooltip::install();

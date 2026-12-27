@@ -421,6 +421,8 @@ select:disabled { opacity: .55; cursor: default; }
 .compose-button { margin: 0 var(--space-3) var(--space-4); height: var(--control-h-lg); flex-shrink: 0; }
 
 .mailbox-nav { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--space-2) var(--space-3); }
+/* All unread stands above the accounts, on its own. */
+.entry.all-unread { margin-bottom: var(--space-3); }
 .account + .account { margin-top: var(--space-3); }
 .account-header {
   width: 100%; height: var(--control-h-sm); justify-content: flex-start; gap: var(--space-2);
@@ -1069,7 +1071,31 @@ button.address-button.sender-button { display: inline-flex; align-items: baselin
     var(--col-icon-w) var(--col-icon-w) var(--col-date-w);
 }
 .row.line .folder { min-width: 0; font-size: var(--text-sm); color: var(--text-tertiary); }
-.row .folder-tag { flex: 0 1 auto; max-width: 40%; font-size: var(--text-sm); color: var(--text-tertiary); }
+.row .folder-tag { display: flex; flex: 0 1 auto; max-width: 40%; font-size: var(--text-sm); color: var(--text-tertiary); }
+.message-row.selected :is(.folder, .folder-tag) { color: var(--text-secondary); }
+/* `Work · Atlas`: a long account leaves the folder about half the room, a short one the rest. */
+.place-account { flex: 0 1 auto; min-width: 0; }
+.place-dot { flex: none; white-space: pre; }
+.place-folder { flex: 1 0 45%; max-width: max-content; min-width: 0; }
+/* All unread: the columns of the account and the folder's path, whose end is what counts; in a
+   narrow window one column for both. */
+.app.stacked .row.line.with-account, .list-columns .row.line.with-account {
+  grid-template-columns:
+    var(--col-icon-w) var(--col-icon-w) minmax(0, 1fr) minmax(0, 2.2fr) minmax(0, .65fr) minmax(0, 1fr)
+    var(--col-icon-w) var(--col-icon-w) var(--col-date-w);
+}
+.row.line .account-name { min-width: 0; font-size: var(--text-sm); color: var(--text-secondary); }
+.row.line .folder.folder-path { direction: rtl; text-align: left; }
+.row.line .folder-both { display: none; }
+@media (max-width: 1100px) {
+  .app.stacked .row.line.with-account, .list-columns .row.line.with-account {
+    grid-template-columns:
+      var(--col-icon-w) var(--col-icon-w) minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.1fr)
+      var(--col-icon-w) var(--col-icon-w) 80px;
+  }
+  .row.line .account-name, .row.line .column-account, .row.line .folder-path { display: none; }
+  .row.line .folder-both { display: flex; }
+}
 .app.stacked .row.line::after { left: var(--space-1); }
 .row.line .sender, .row.line .subject { flex: none; min-width: 0; font-size: var(--text-md); }
 .row.line .mark { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--text-tertiary); }
@@ -1146,6 +1172,8 @@ button.address-button.sender-button { display: inline-flex; align-items: baselin
 .list-sort .sort-key { height: var(--control-h-sm); padding-top: 0; padding-bottom: 0; font-size: var(--text-sm); color: var(--text-secondary); }
 .list-sort .sort-direction { width: var(--control-h-sm); height: var(--control-h-sm); padding: 0; justify-content: center; }
 .list-sort .list-filters { display: inline-flex; align-items: center; gap: var(--space-1); margin-left: var(--space-1); }
+/* All unread lists only the unread: nothing to choose there. */
+.list-sort .filter-toggle:disabled { display: none; }
 .list-sort .filter-toggle { width: var(--control-h-sm); height: var(--control-h-sm); padding: 0; justify-content: center; }
 /* What the filter hides, so a short or empty list explains itself. */
 .list-toolbar .list-filter-hint { font-size: var(--text-sm); color: var(--accent-text); white-space: nowrap; }
@@ -1184,6 +1212,10 @@ button.address-button.sender-button { display: inline-flex; align-items: baselin
 .setting-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .setting-label { font-size: var(--text-md); font-weight: var(--weight-medium); color: var(--text); }
 .setting-control { display: flex; align-items: center; gap: var(--space-2); flex-shrink: 0; }
+/* The accounts of All unread: a box and a name each, a long name shortened. */
+.account-choices { display: flex; flex-direction: column; gap: var(--space-2); max-width: 280px; }
+.account-choices label { display: flex; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--text-sm); cursor: pointer; }
+.account-choices input { flex: none; }
 .setting-control select { min-width: 160px; max-width: 320px; }
 .row-buttons button { height: var(--control-h); }
 .empty-hint { padding: var(--space-4); }

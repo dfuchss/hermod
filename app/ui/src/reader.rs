@@ -120,6 +120,39 @@ fn NothingSelected() -> impl IntoView {
     }
 }
 
+/// Opening a message reads it, at once or after the delay of the settings while it stays open.
+/// One that is only back from the last time ([`crate::restore`]) waits for a click.
+fn read_when_opened(ui: Ui, open: OpenMessage) {
+    let delay = expect_context::<crate::settings::Settings>().mark_read_seconds();
+    let read = move || {
+        if delay == 0 {
+            open.set_flag(ui, SEEN, true, false);
+            return;
+        }
+        leptos::task::spawn_local(async move {
+            gloo_timers::future::TimeoutFuture::new(delay.saturating_mul(1000)).await;
+            if ui.message.get_untracked() == Some(open.id) {
+                open.set_flag(ui, SEEN, true, false);
+            }
+        });
+    };
+    if !untrack(|| ui.restore().stays_unread(open.id)) {
+        read();
+        return;
+    }
+    Effect::new(move |done: Option<bool>| {
+        let done = done.unwrap_or(false);
+        if !done && !ui.restore().stays_unread(open.id) {
+            // Left for another message, it was not clicked.
+            if ui.message.get_untracked() == Some(open.id) {
+                untrack(read);
+            }
+            return true;
+        }
+        done
+    });
+}
+
 #[component]
 fn Message(message: DisplayMessage) -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -130,21 +163,8 @@ fn Message(message: DisplayMessage) -> impl IntoView {
         message.mailbox.clone(),
         message.flags.clone(),
     );
-    // Opening a message reads it, at once or after the delay of the settings while it
-    // stays open.
     if !open.has(SEEN) {
-        let delay = expect_context::<crate::settings::Settings>().mark_read_seconds();
-        let id = message.id;
-        if delay == 0 {
-            open.set_flag(ui, SEEN, true, false);
-        } else {
-            leptos::task::spawn_local(async move {
-                gloo_timers::future::TimeoutFuture::new(delay.saturating_mul(1000)).await;
-                if ui.message.get_untracked() == Some(id) {
-                    open.set_flag(ui, SEEN, true, false);
-                }
-            });
-        }
+        read_when_opened(ui, open);
     }
     let date = message
         .date

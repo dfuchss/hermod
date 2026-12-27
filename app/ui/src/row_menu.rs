@@ -132,15 +132,6 @@ pub(crate) fn RowMenuView() -> impl IntoView {
     }
 }
 
-/// The open mailbox's account and name (None in a search, where messages of any account show).
-fn list_location(ui: Ui) -> (Option<String>, Option<String>) {
-    let searching = !ui.query.with_untracked(|query| query.trim().is_empty());
-    match ui.mailbox.get_untracked() {
-        Some(open) if !searching => (Some(open.account), Some(open.name)),
-        _ => (None, None),
-    }
-}
-
 #[component]
 fn MenuItems() -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -160,7 +151,11 @@ fn MenuItems() -> impl IntoView {
     });
     let ids = StoredValue::new(menu.ids.clone());
     let single = (menu.ids.len() == 1).then(|| menu.ids[0]);
-    let (account, mailbox) = list_location(ui);
+    let triage::Place {
+        account,
+        mailbox,
+        mixed,
+    } = untrack(|| triage::place_of(ui, &menu.ids));
     let archive = triage::availability(ui, account.as_deref(), mailbox.as_deref(), Role::Archive);
     let all_unread = ui.list().with_untracked(|ListData { rows, .. }| {
         menu.ids.iter().all(|id| {
@@ -241,7 +236,7 @@ fn MenuItems() -> impl IntoView {
                 <span class="menu-shortcut">"S"</span>
             </button>
             <hr class="menu-separator" />
-            <button role="menuitem" on:click=move |_| {
+            <button role="menuitem" disabled=mixed title=mixed.then_some(triage::MIXED_ACCOUNTS) on:click=move |_| {
                 let (account, from) = (move_account.clone(), move_from.clone());
                 act(false, Box::new(move |ids: Vec<i64>| triage::request_move(ui, ids, account, from)));
             }>

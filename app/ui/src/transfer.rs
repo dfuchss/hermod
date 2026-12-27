@@ -560,8 +560,10 @@ async fn apply_settings(ui: Ui, settings: Settings, choice: SettingsImport) {
     };
     if preferences {
         settings.reload().await;
+        ui.all_unread().load().await;
     }
     ui.load_accounts().await;
+    ui.close_all_unread_if_off();
     for (account, reason) in &imported.failed {
         ui.error(&format!("{account} was not imported: {reason}"));
     }

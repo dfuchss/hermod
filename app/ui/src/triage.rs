@@ -8,9 +8,9 @@ use crate::roles::{self, Role};
 use crate::selection::{Selection, next_after_removal};
 use crate::state::{Dialog, ListData, ListSource, NoticeKind, Ui};
 use crate::toasts::{NewToast, ToastAction};
-use hermod_protocol::{MailboxSummary, MessageFilter, MessageSort};
+use hermod_protocol::{MailboxSummary, MessageFilter, MessageSort, MessageSummary};
 use leptos::prelude::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) const SEEN: &str = "\\Seen";
 pub(crate) const FLAGGED: &str = "\\Flagged";
@@ -83,6 +83,77 @@ pub(crate) fn open_account(ui: Ui) -> Option<String> {
     ) {
         Some(ListSource::Mailbox(mailbox)) => Some(mailbox.account),
         _ => None,
+    }
+}
+
+/// Where messages of the list are, as far as the list tells: nothing of search hits.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Place {
+    /// Their account; None in a search, or of several.
+    pub account: Option<String>,
+    /// Their mailbox (by server name); None in a search, or of several.
+    pub mailbox: Option<String>,
+    /// All unread lists them, and they are in several accounts: no folder takes them all.
+    pub mixed: bool,
+}
+
+/// Why messages of several accounts cannot be moved together.
+pub(crate) const MIXED_ACCOUNTS: &str =
+    "These messages are in several accounts: move those of one account at a time";
+
+/// Where the listed messages `ids` are: in the open mailbox, or in All unread by their rows.
+/// Read in a reactive context, it tracks the list.
+pub(crate) fn place_of(ui: Ui, ids: &[i64]) -> Place {
+    if !ui.query.with(|query| query.trim().is_empty()) {
+        return Place::default();
+    }
+    if let Some(open) = ui.mailbox.get() {
+        return Place {
+            account: Some(open.account),
+            mailbox: Some(open.name),
+            mixed: false,
+        };
+    }
+    if !ui.all_unread().is_open() {
+        return Place::default();
+    }
+    ui.list().with(|ListData { rows, .. }| {
+        ui.mailboxes
+            .with(|all| place_of_rows(rows, &all.values().flatten().collect::<Vec<_>>(), ids))
+    })
+}
+
+/// [`place_of`] in All unread. A row that is not loaded may be of any account that takes part.
+fn place_of_rows(
+    rows: &HashMap<i64, MessageSummary>,
+    mailboxes: &[&MailboxSummary],
+    ids: &[i64],
+) -> Place {
+    let mut found: Vec<&MailboxSummary> = Vec::new();
+    let mut unknown = false;
+    for id in ids {
+        let mailbox = rows
+            .get(id)
+            .and_then(|summary| summary.mailbox)
+            .and_then(|mailbox| mailboxes.iter().find(|known| known.id == mailbox));
+        match mailbox {
+            Some(mailbox) if found.iter().any(|known| known.id == mailbox.id) => {}
+            Some(mailbox) => found.push(mailbox),
+            None => unknown = true,
+        }
+    }
+    if unknown {
+        found.extend(mailboxes.iter().filter(|known| known.in_all_unread));
+    }
+    let Some(first) = found.first() else {
+        return Place::default();
+    };
+    let one_account = found.iter().all(|mailbox| mailbox.account == first.account);
+    let one_mailbox = found.iter().all(|mailbox| mailbox.id == first.id);
+    Place {
+        account: one_account.then(|| first.account.clone()),
+        mailbox: one_mailbox.then(|| first.name.clone()),
+        mixed: !one_account,
     }
 }
 

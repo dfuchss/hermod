@@ -62,6 +62,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
             </button>
             <InsecureNotice />
             <div class="mailbox-nav">
+                <crate::all_unread::AllUnreadEntry />
                 <For
                     each=move || ui.accounts.get()
                     key=|account| account.id.clone()
@@ -441,11 +442,7 @@ fn Entry(row: Row, account: String) -> impl IntoView {
             // Messages dragged here from the list: from this folder, or another account's, they
             // cannot move here.
             let drag_over = move |event: web_sys::DragEvent| {
-                let here = ui.query.with_untracked(String::is_empty)
-                    && ui.mailbox.with_untracked(|open| {
-                        open.as_ref().is_some_and(|open| open.is(&account, &name))
-                    });
-                message_drag::over(&event, target, id, &account, here);
+                message_drag::over(&event, target, id, &account, &name);
             };
             let icon = mailbox_icon(&mailbox);
             let synced = mailbox.synced;
@@ -580,7 +577,7 @@ fn has_other_screens(ui: Ui) -> bool {
 /// Whether there is something for the Contacts screen: an address book of a DAV account, a
 /// contact in Local, or the screen is open (Local is always there, but empty it alone keeps the
 /// footer to mail).
-fn has_contacts(ui: Ui) -> bool {
+pub(crate) fn has_contacts(ui: Ui) -> bool {
     ui.screen().get() == Screen::Contacts
         || ui.address_books().with(|books| {
             books

@@ -38,6 +38,13 @@ pub(crate) fn leaf_name(mailbox: &MailboxSummary) -> String {
     path(mailbox).pop().unwrap_or_default()
 }
 
+/// The decoded path of a mailbox to read, `Projects / Atlas`; `Inbox` for INBOX.
+pub(crate) fn path_label(mailbox: &MailboxSummary) -> String {
+    let path = path(mailbox);
+    let parts: Vec<String> = (0..path.len()).map(|depth| label(&path, depth)).collect();
+    parts.join(" / ")
+}
+
 /// Where a top-level mailbox goes: INBOX, then Drafts, Sent, Archive, Junk and Trash by their
 /// special use, then every other mailbox.
 fn rank(mailbox: &MailboxSummary) -> u8 {
@@ -192,6 +199,7 @@ mod tests {
             message_count: 0,
             unread_count: 0,
             synced: true,
+            in_all_unread: false,
         }
     }
 
