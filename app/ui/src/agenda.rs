@@ -464,7 +464,7 @@ fn CalendarStrip(view: View) -> impl IntoView {
                     <Show when=move || { hidden() > 0 }>
                         <li class="calendar-strip-more">
                             <button aria-expanded=move || open.get().to_string()
-                                aria-label=move || (!open.get()).then(|| format!("{} more calendars", hidden()))
+                                aria-label=move || (!open.get()).then(|| format!("+{} more calendars", hidden()))
                                 on:click=move |_| open.update(|open| *open = !*open)>
                                 {toggle}
                             </button>
@@ -519,10 +519,14 @@ fn details(placed: &Placed) -> String {
     lines.join("\n")
 }
 
-/// The accessible name: the title, the dates and times, and whether it is not certain.
-fn spoken(placed: &Placed) -> String {
-    let mut parts = vec![placed.title(), whole_range(placed)];
-    parts.extend(status_name(&placed.item).map(str::to_owned));
+/// What the accessible name of an event adds to the text it shows: the dates and times in
+/// full, and the calendar and whether it is not certain unless `shown` too (in the list).
+fn spoken(placed: &Placed, shown: bool) -> String {
+    let mut parts = vec![whole_range(placed)];
+    if !shown {
+        parts.push(placed.item.calendar_name.clone());
+        parts.extend(status_name(&placed.item).map(str::to_owned));
+    }
     parts.join(", ")
 }
 
@@ -543,7 +547,8 @@ where
     })
 }
 
-/// An event, a button in whatever shape: a click, Enter or Space opens it.
+/// An event, a button in whatever shape: a click, Enter or Space opens it. Its accessible name
+/// is its content, so that it has every word that shows, in that order.
 #[component]
 fn EventBox(
     #[prop(into)] placed: Signal<Placed>,
@@ -554,6 +559,9 @@ fn EventBox(
     /// Its place, if the script sets it.
     #[prop(into, default = Signal::stored(String::new()))]
     style: Signal<String>,
+    /// Its text names the calendar and the status.
+    #[prop(optional)]
+    detailed: bool,
     children: Children,
 ) -> impl IntoView {
     let editor = expect_context::<EventEditor>();
@@ -570,7 +578,6 @@ fn EventBox(
     });
     view! {
         <div class=move || class.get() style=move || style.get() title=move || placed.with(details)
-            aria-label=move || placed.with(spoken)
             data-event=move || placed.with(|placed| placed.key().to_string())
             data-day=move || day.get().to_string()
             tabindex="0" role="button"
@@ -583,6 +590,7 @@ fn EventBox(
                 }
             }>
             {children()}
+            " "<span class="visually-hidden">{move || placed.with(|placed| spoken(placed, detailed))}</span>
         </div>
     }
 }
@@ -669,25 +677,25 @@ fn AgendaRow(first: Placed, items: Memo<Vec<Placed>>, day: i64) -> impl IntoView
             {item.location.map(|location| view! {
                 <span class="agenda-location">
                     <Icon icon=icondata::LuMapPin /><span class="ellipsis" dir="auto">{location}</span>
-                </span>
+                </span>" "
             })}
             <span class="agenda-calendar ellipsis" dir="auto">{item.calendar_name}</span>
         }
     };
     view! {
         // The item, a button, in its list item: a list may only hold list items.
-        <li><EventBox placed day=Signal::stored(day) class=Signal::stored("agenda-item".to_owned())>
+        <li><EventBox placed day=Signal::stored(day) class=Signal::stored("agenda-item".to_owned()) detailed=true>
             <span class="agenda-time tabular">
-                <span>{move || placed.with(|placed| time_label(placed, day))}</span>
+                <span>{move || placed.with(|placed| time_label(placed, day))}</span>" "
                 {move || placed.with(|placed| day_count(placed, day)).map(|count| view! {
                     <span class="agenda-day-count">{count}</span>
                 })}
-            </span>
+            </span>" "
             <span class="calendar-bar" aria-hidden="true" />
             <span class="agenda-text">
-                <span class="agenda-summary ellipsis" dir="auto">{move || placed.with(Placed::title)}</span>
+                <span class="agenda-summary ellipsis" dir="auto">{move || placed.with(Placed::title)}</span>" "
                 <span class="agenda-meta">{meta}</span>
-            </span>
+            </span>" "
             {move || placed.with(|placed| status_name(&placed.item)).map(|status| view! {
                 <span class="agenda-tag">{status}</span>
             })}
@@ -834,7 +842,7 @@ fn EventBar(first: RowBar, row: Memo<Row>, class: &'static str) -> impl IntoView
                 <span class="bar-mark"><Icon icon=icondata::LuChevronLeft /></span>
             })}
             <span class="bar-text">
-                <ChipText placed start=Signal::derive(start) />
+                <ChipText placed start=Signal::derive(start) />" "
                 {move || end().map(|end| view! { <span class="bar-end tabular">{end}</span> })}
             </span>
             {move || place.get().after.then(|| view! {
@@ -850,7 +858,7 @@ fn EventBar(first: RowBar, row: Memo<Row>, class: &'static str) -> impl IntoView
 fn ChipText(placed: Memo<Placed>, start: Signal<Option<String>>) -> impl IntoView {
     view! {
         <span class="chip-text">
-            <span class="chip-title ellipsis" dir="auto">{move || placed.with(Placed::title)}</span>
+            <span class="chip-title ellipsis" dir="auto">{move || placed.with(Placed::title)}</span>" "
             {move || start.get().map(|start| view! {
                 <span class="month-chip-time tabular">{start}</span>
             })}
@@ -1098,9 +1106,9 @@ fn WeekAllDay(shown: RwSignal<Shown>, view: View) -> impl IntoView {
     };
     let label = move || {
         if view.expanded.get() {
-            "Fewer all-day events"
+            "All day: show fewer events"
         } else {
-            "All all-day events"
+            "All day: show all events"
         }
     };
     view! {
@@ -1239,7 +1247,7 @@ fn WeekColumn(column: Memo<DayColumn>, view: View) -> impl IntoView {
 fn WeekMore(more: More, day: i64, view: View) -> impl IntoView {
     let count = more.count;
     let date = dates::format(Style::WEEKDAY_DATE, day * DAY);
-    let label = format!("{count} more events at the same time, {date}");
+    let label = format!("+{count} more events at the same time, {date}");
     view! {
         <button class="week-more tabular" style=slot_style((more.start, more.end), more.slot)
             title=label.clone() aria-label=label
@@ -1276,13 +1284,13 @@ fn WeekEvent(first: Block, column: Memo<DayColumn>) -> impl IntoView {
     };
     let time = move || {
         let (start, end) = placed.with(|placed| time_parts(placed, day.get()));
-        view! { <span>{start}</span>{end.map(|end| view! { <span>{end}</span> })} }
+        view! { <span>{start}</span>" "{end.map(|end| view! { <span>{end}</span> })} }
     };
     view! {
         <EventBox placed day class=Signal::derive(class)
             style=Signal::derive(move || block.with(|block| slot_style(block.span, block.slot)))>
             <span class="week-event-text">
-                <span class="week-event-title" dir="auto">{move || placed.with(Placed::title)}</span>
+                <span class="week-event-title" dir="auto">{move || placed.with(Placed::title)}</span>" "
                 <span class="week-event-time tabular">{time}</span>
             </span>
         </EventBox>

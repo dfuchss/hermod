@@ -195,7 +195,7 @@ test('week: an event over several days is one bar, the list counts its days', as
   const offsite = calendar(page).locator('.week-chip').filter({ hasText: 'Studio offsite' });
   await expect(offsite).toHaveCount(1);
   await expect(offsite).toHaveAttribute('style', /--days: 2/);
-  await expect(offsite).toHaveAccessibleName(/^Studio offsite, Thu,? 18 March 2027 – Fri,? 19 March 2027, all day$/);
+  await expect(offsite).toHaveAccessibleName(/^Studio offsite Thu,? 18 March 2027 – Fri,? 19 March 2027, all day, ./);
   await offsite.focus();
   await page.keyboard.press('Space');
   await expect(dialog(page).getByRole('textbox', { name: 'Title' })).toHaveValue('Studio offsite');
