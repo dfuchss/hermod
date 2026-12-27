@@ -10,6 +10,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 - **Clear spam** in the context menu of the Junk (or Spam) folder moves all its mail to Trash, with Undo
+- The week view points to events above and below the visible hours, and marks the hour that is skipped or repeated when the clocks change
+
+### Changed
+
+- An event over several days is one bar over all of them in the week and the month, with its start and end time; the list says which day of the event it is
+- The week view opens at the first event of the week if that is before 07:00, and always with the current time in view; it keeps its place when calendars sync or you go to another week
+- Many events at the same time stay readable: the week shows as many side by side as fit and the rest behind "+N"; many all-day events and calendars fold up the same way
+
+### Fixed
+
+- The week view's day names and all-day events line up with the days where a scroll bar takes space
+- Short events and events in narrow windows always show their title; the time follows where there is room
+- The keyboard focus stays on the same event when the calendar syncs
+- Calendar colours that match the background (white, pale yellow, black, navy) are visible in the light and the dark theme, and cancelled events are readable
+- The hours beside the week follow the regional time format, events without a title say so everywhere, and titles written from right to left are cut at the right end
 
 ## [0.1.3] - 2026-12-22
 
