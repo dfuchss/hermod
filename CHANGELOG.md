@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
 ### Added
 
 - **Clear spam** in the context menu of the Junk (or Spam) folder moves all its mail to Trash, with Undo
@@ -52,12 +54,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Escape in an input method (Japanese or Chinese, for example) no longer closes the compose window or clears a search
 - Space opens events in the calendar's list and week views, as Enter does
 - Closing the event editor or the settings while something was loading could stop the app from responding
+- A dialog opened right after another one was closed no longer closes by itself
 - The week view's day names and all-day events line up with the days where a scroll bar takes space
 - Short events and events in narrow windows always show their title; the time follows where there is room
 - The keyboard focus stays on the same event when the calendar syncs
 - Calendar colours that match the background (white, pale yellow, black, navy) are visible in the light and the dark theme, and cancelled events are readable
 - Events without a title say so everywhere, and titles written from right to left are cut at the right end
 - What an account downloads (Settings → Storage) still applies after a restart; before, Hermod went back to downloading everything, and the next change of the settings removed the choice from the accounts file
+
+### Security
+
+- Updated the library that cleans HTML mail (ammonia 4.2.7), which fixes a gap in its check of links, and the D-Bus library on Linux (zbus 6.9.0)
 
 ## [0.1.3] - 2026-12-22
 
@@ -139,7 +146,8 @@ First release, a beta: Hermod is used every day by its author, but expect rough 
 - Release builds update themselves from GitHub Releases, checked against `SHA256SUMS`; the automatic check can be switched off
 - Light and dark theme; every option in the Settings screen
 
-[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/dfuchss/hermod/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/dfuchss/hermod/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/dfuchss/hermod/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/dfuchss/hermod/compare/v0.1.0...v0.1.1
