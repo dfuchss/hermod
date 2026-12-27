@@ -11,7 +11,7 @@
 //! next period is shown: only what changed is drawn anew, so the scroll position and the
 //! keyboard focus stay.
 
-use crate::agenda_dom::{FocusMark, focus_on, on_resize};
+use crate::agenda_dom::{FocusMark, focus_on, on_resize, pressed_in, scroll_to};
 use crate::api;
 use crate::calendar_color::color_style;
 use crate::calendar_layout::{
@@ -296,7 +296,9 @@ fn follow_events(ui: Ui, view: View, shown: RwSignal<Shown>) -> RwSignal<Option<
             })
         }
     });
-    Effect::new(move |_| match loaded.get() {
+    // Not between press and release: an event drawn elsewhere meanwhile would miss its click.
+    let pressed = pressed_in(".agenda-body");
+    Effect::new(move |_| match loaded.get().filter(|_| !pressed.get()) {
         Some(Ok(next)) => {
             // Only a change: setting it draws the whole view anew.
             if error.with_untracked(Option::is_some) {
@@ -771,6 +773,18 @@ impl Row {
         self.days.iter().map(lines).max().unwrap_or(0)
     }
 
+    fn keys(&self) -> Vec<EventKey> {
+        self.bars.iter().map(|bar| bar.placed.key()).collect()
+    }
+
+    /// The uppermost bar over the day `index` that is not among `known`.
+    fn first_new(&self, index: usize, known: &[EventKey]) -> Option<EventKey> {
+        let here = self.bars.iter().filter(|bar| bar.bar.covers(index));
+        here.filter(|bar| !known.contains(&bar.placed.key()))
+            .min_by_key(|bar| bar.bar.lane)
+            .map(|bar| bar.placed.key())
+    }
+
     fn hidden(&self, index: usize) -> usize {
         self.days.get(index).map_or(0, |day| day.fit.hidden)
     }
@@ -1070,6 +1084,18 @@ fn WeekAllDay(shown: RwSignal<Shown>, view: View) -> impl IntoView {
         lines.get() > room || row.with(|row| row.days.iter().any(|day| day.fit.hidden > 0))
     });
     let toggle = move |_| view.expanded.update(|expanded| *expanded = !*expanded);
+    // "+N more" is gone then: the focus goes to the first event it stood for.
+    let expand = move |index: usize| {
+        let known = row.with_untracked(Row::keys);
+        view.expanded.set(true);
+        request_animation_frame(move || {
+            let first = row.try_with_untracked(|row| row.first_new(index, &known));
+            let _ = first
+                .flatten()
+                .is_some_and(|key| scroll_to(&format!(".week-bars [data-event=\"{key}\"]")))
+                || focus_on(".week-all-day-toggle");
+        });
+    };
     let label = move || {
         if view.expanded.get() {
             "Fewer all-day events"
@@ -1100,7 +1126,7 @@ fn WeekAllDay(shown: RwSignal<Shown>, view: View) -> impl IntoView {
                         </For>
                         <MoreEvents count=Signal::derive(move || row.with(|row| row.hidden(index)))
                             day=Signal::derive(move || shown.with(|shown| shown.first) + i64::try_from(index).unwrap_or(0))
-                            open=move |_| view.expanded.set(true) />
+                            open=move |_| expand(index) />
                     </div>
                 }).collect_view()}
             </div>

@@ -35,8 +35,51 @@ fn active_element() -> Option<Element> {
     document().active_element()
 }
 
+/// Whether the main button (or a finger) is held down on something inside `selector`. False
+/// again only once the click of the release is through.
+pub(crate) fn pressed_in(selector: &'static str) -> RwSignal<bool> {
+    let pressed = RwSignal::new(false);
+    let down = window_event_listener(leptos::ev::pointerdown, move |event| {
+        let target = event
+            .target()
+            .and_then(|target| target.dyn_into::<Element>().ok());
+        let inside = target.is_some_and(|target| matches!(target.closest(selector), Ok(Some(_))));
+        if inside && event.button() == 0 {
+            pressed.set(true);
+        }
+    });
+    let release = move || {
+        if pressed.try_get_untracked() == Some(true) {
+            let done = move || {
+                let _ = pressed.try_set(false);
+            };
+            set_timeout(done, std::time::Duration::ZERO);
+        }
+    };
+    let up = window_event_listener(leptos::ev::pointerup, move |_| release());
+    let cancel = window_event_listener(leptos::ev::pointercancel, move |_| release());
+    // The release can happen in another window.
+    let away = window_event_listener(leptos::ev::blur, move |_| release());
+    on_cleanup(move || {
+        down.remove();
+        up.remove();
+        cancel.remove();
+        away.remove();
+    });
+    pressed
+}
+
 /// Focuses the first match of `selector` without scrolling to it; whether there is one.
 pub(crate) fn focus_on(selector: &str) -> bool {
+    focus(selector, false)
+}
+
+/// Like [`focus_on`], and scrolls to it.
+pub(crate) fn scroll_to(selector: &str) -> bool {
+    focus(selector, true)
+}
+
+fn focus(selector: &str, scroll: bool) -> bool {
     let Some(element) = document()
         .query_selector(selector)
         .ok()
@@ -46,7 +89,7 @@ pub(crate) fn focus_on(selector: &str) -> bool {
         return false;
     };
     let options = FocusOptions::new();
-    options.set_prevent_scroll(true);
+    options.set_prevent_scroll(!scroll);
     element.focus_with_options(&options).is_ok()
 }
 

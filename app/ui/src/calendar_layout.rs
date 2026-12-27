@@ -210,6 +210,13 @@ pub(crate) struct ClockChange {
     pub twice: bool,
 }
 
+impl Bar {
+    /// Whether it lies over the row's column `index`.
+    pub(crate) fn covers(self, index: usize) -> bool {
+        (self.column..self.column + self.span).contains(&index)
+    }
+}
+
 /// The change of the UTC offset within a local day, if there is one.
 pub(crate) fn clock_change(day: i64, offset_at: impl Fn(i64) -> i32) -> Option<ClockChange> {
     let offset = |utc: i64| i64::from(offset_at(utc));
