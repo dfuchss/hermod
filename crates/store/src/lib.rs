@@ -79,6 +79,7 @@ macro_rules! unreferenced_candidate {
          AND NOT EXISTS (SELECT 1 FROM operations WHERE target = 'blob:' || hash)"
     };
 }
+pub use sort::KeptMessages;
 pub use transfer::{ExportedMessage, imported_blob_target};
 
 /// Everything that can go wrong in the store.
@@ -1118,6 +1119,19 @@ impl Store {
         keep: &[MessageId],
     ) -> Result<Vec<MessageId>, Error> {
         sort::listed_ids(&self.connection, mailbox, sort, filter, keep)
+    }
+
+    /// The ids of the unread messages listed in any of `mailboxes` (of any account) that pass
+    /// the other marks and the text of `filter`, in `sort` order across them, and the messages of
+    /// `keep` listed there though they are read by now. Ids only, as [`Self::listed_message_ids`].
+    pub fn unread_ids_across(
+        &self,
+        mailboxes: &[MailboxId],
+        sort: hermod_protocol::MessageSort,
+        filter: &hermod_protocol::MessageFilter,
+        keep: KeptMessages<'_>,
+    ) -> Result<Vec<MessageId>, Error> {
+        sort::unread_ids(&self.connection, mailboxes, sort, filter, keep)
     }
 
     /// The summaries of those of `messages` still stored, in no particular order: a page of

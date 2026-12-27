@@ -42,6 +42,88 @@ pub(crate) fn listed_ids(
     }
 }
 
+/// Messages a list of the unread keeps though they are read by now.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct KeptMessages<'a> {
+    /// Kept while they pass the rest of the filter.
+    pub listed: &'a [MessageId],
+    /// Those of them that stay whatever other marks the filter asks for.
+    pub selected: &'a [MessageId],
+}
+
+/// The ids of the unread messages listed in any of `mailboxes` that pass the rest of `filter`,
+/// and the messages of `keep` listed there though they are read by now, each once, in `sort` order as
+/// [`listed_ids`] orders one mailbox. The kept ones must pass the rest of `filter` too, the
+/// selected among them only its text, as [`listed_ids`] keeps them.
+///
+/// The unread mail comes from its own index, mailbox by mailbox, and the kept messages by their
+/// id: a list of the unread never walks the read mail of every folder.
+pub(crate) fn unread_ids(
+    connection: &Connection,
+    mailboxes: &[MailboxId],
+    sort: MessageSort,
+    filter: &MessageFilter,
+    keep: KeptMessages<'_>,
+) -> Result<Vec<MessageId>, Error> {
+    let column = match sort.key {
+        SortKey::Date => "NULL",
+        SortKey::From => "from_header",
+        SortKey::To => "to_header",
+        SortKey::Subject => "subject",
+    };
+    let mut parameters = vec![
+        Value::Text(json_ids(mailboxes.iter().map(|mailbox| mailbox.0))),
+        Value::Text(id_list(keep.listed)),
+        Value::Text(id_list(keep.selected)),
+    ];
+    let mut text = "";
+    if let Some(expression) = crate::search::quick_filter_expression(&filter.text) {
+        text = " AND +id IN (SELECT rowid FROM message_search WHERE message_search MATCH ?4)";
+        parameters.push(Value::Text(expression));
+    }
+    let marks = match (filter.flagged, filter.attachments) {
+        (false, false) => "1",
+        (true, false) => "flagged = 1",
+        (false, true) => "has_attachments = 1",
+        (true, true) => "flagged = 1 AND has_attachments = 1",
+    };
+    // `+coalesce`: the kept messages are found by their id, then checked for their mailbox.
+    let mut statement = connection.prepare_cached(&format!(
+        "SELECT id, internal_date, {column} FROM messages
+         WHERE coalesce(pending_mailbox_id, mailbox_id) IN (SELECT value FROM json_each(?1))
+           AND hidden = 0 AND seen = 0 AND {marks}{text}
+         UNION
+         SELECT id, internal_date, {column} FROM messages
+         WHERE id IN (SELECT value FROM json_each(?2)) AND hidden = 0
+           AND (({marks}) OR +id IN (SELECT value FROM json_each(?3)))
+           AND +coalesce(pending_mailbox_id, mailbox_id) IN (SELECT value FROM json_each(?1)){text}"
+    ))?;
+    let entries: Vec<(i64, i64, Option<String>)> = statement
+        .query_map(params_from_iter(&parameters), |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    if sort.key == SortKey::Date {
+        let dated = entries
+            .into_iter()
+            .map(|(id, date, _)| ((date, id), date, id))
+            .collect();
+        return Ok(sorted(dated, sort.descending));
+    }
+    let keyed = entries
+        .into_iter()
+        .map(|(id, date, text)| {
+            let key = if sort.key == SortKey::Subject {
+                subject_key(text.as_deref())
+            } else {
+                sender_key(text.as_deref())
+            };
+            (key, date, id)
+        })
+        .collect();
+    Ok(sorted(keyed, sort.descending))
+}
+
 /// What a list query selects: the filter's condition (after `hidden = 0`) and the query's
 /// parameters: the mailbox (`?1`), the ids kept whatever the marks asked for (as a JSON array,
 /// `?2`) and the FTS5 query of the filter's text (`?3`), as far as the condition uses them.
@@ -93,7 +175,12 @@ impl Listed {
 
 /// `ids` as a JSON array.
 fn id_list(ids: &[MessageId]) -> String {
-    let ids: Vec<String> = ids.iter().map(|id| id.0.to_string()).collect();
+    json_ids(ids.iter().map(|id| id.0))
+}
+
+/// `ids` as a JSON array.
+fn json_ids(ids: impl Iterator<Item = i64>) -> String {
+    let ids: Vec<String> = ids.map(|id| id.to_string()).collect();
     format!("[{}]", ids.join(","))
 }
 
