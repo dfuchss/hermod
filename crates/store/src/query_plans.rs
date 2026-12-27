@@ -85,6 +85,20 @@ const HOT: &[(&str, &str)] = &[
         "AND hidden = 0 AND ((flagged = 1) OR id IN (SELECT value FROM json_each(?2))) ORDER BY",
         "(<expr>=?)",
     ),
+    // The unread of several mailboxes: by the index of the unread mail, not the read mail of
+    // every folder; the kept ones by their id.
+    (
+        "AND hidden = 0 AND seen = 0 AND 1 UNION SELECT",
+        "messages_unread (<expr>=?)",
+    ),
+    (
+        "AND hidden = 0 AND seen = 0 AND 1 UNION SELECT",
+        "INTEGER PRIMARY KEY",
+    ),
+    (
+        "AND flagged = 1 AND has_attachments = 1 AND +id IN (SELECT rowid FROM message_search WHERE message_search MATCH ?4) UNION",
+        "messages_unread (<expr>=?)",
+    ),
     (
         "WHERE id IN (SELECT value FROM json_each(?1))",
         "INTEGER PRIMARY KEY",
@@ -308,6 +322,17 @@ fn list_orders(store: &Store, inbox: MailboxId, keep: &[MessageId]) {
                 let sort = MessageSort { key, descending };
                 store
                     .listed_message_ids(inbox, sort, &filter, keep)
+                    .unwrap();
+                store
+                    .unread_ids_across(
+                        &[inbox],
+                        sort,
+                        &filter,
+                        crate::KeptMessages {
+                            listed: keep,
+                            selected: keep,
+                        },
+                    )
                     .unwrap();
             }
         }

@@ -1,5 +1,5 @@
 use hermod_core::{AccountId, Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
-use hermod_store::{Envelope, Error, NewMessage, Store, SyncState};
+use hermod_store::{Envelope, Error, KeptMessages, NewMessage, Store, SyncState};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -241,6 +241,55 @@ fn search_takes_special_characters_literally() {
         "\0",
     ] {
         assert!(store.search(query, 10).is_ok(), "query {query:?} failed");
+    }
+}
+
+// Slow (one synced blob file per message): run with `cargo test --release -- --ignored`.
+#[test]
+#[ignore = "inserts 20k messages"]
+fn all_unread_of_20k_unread_messages_is_fast() {
+    let (_data_dir, mut store, inbox) = open_with_inbox();
+    let account = AccountId::new("private").unwrap();
+    let mut mailboxes = vec![inbox];
+    for n in 1..20 {
+        let name = format!("Folder {n}");
+        mailboxes.push(store.upsert_mailbox(&account, &name, Some('/')).unwrap());
+    }
+    let mut ids = Vec::new();
+    for mailbox in &mailboxes {
+        let messages: Vec<NewMessage<'_>> = (1..=1000)
+            .map(|uid| message(uid, &format!("Message {uid}"), b"raw", "Text"))
+            .collect();
+        ids.extend(store.insert_messages(*mailbox, &messages).unwrap());
+    }
+
+    for key in [
+        hermod_protocol::SortKey::Date,
+        hermod_protocol::SortKey::Subject,
+    ] {
+        let sort = hermod_protocol::MessageSort {
+            key,
+            descending: true,
+        };
+        let started = Instant::now();
+        let listed = store
+            .unread_ids_across(
+                &mailboxes,
+                sort,
+                &hermod_protocol::MessageFilter::default(),
+                KeptMessages {
+                    listed: &ids,
+                    selected: &[],
+                },
+            )
+            .unwrap();
+        let elapsed = started.elapsed();
+        println!("listed 20k unread messages by {key:?} in {elapsed:?}");
+        assert_eq!(listed.len(), 20_000);
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "the list took {elapsed:?}"
+        );
     }
 }
 
@@ -964,6 +1013,139 @@ fn filters_list_only_the_unread_flagged_or_with_attachments() {
     // Kept, but deleted or listed elsewhere: gone all the same.
     store.set_hidden(ids[2], true).unwrap();
     assert_eq!(listed(newest, unread, &[ids[2], MessageId(9_999)]), [4, 1]);
+}
+
+/// Two accounts' mail: 1 to 5 in the first one's INBOX (1 and 4 unread), 6 and 7 in the other's
+/// (6 unread), 8 (unread) in the other's Junk, which no list asks for.
+struct TwoInboxes {
+    _data_dir: TempDir,
+    store: Store,
+    inboxes: [MailboxId; 2],
+    junk: MailboxId,
+    ids: Vec<MessageId>,
+}
+
+impl TwoInboxes {
+    fn new() -> Self {
+        let (data_dir, mut store, inbox) = open_with_inbox();
+        let other = AccountId::new("other").expect("account id");
+        store.upsert_account(&other).expect("upsert account");
+        let elsewhere = store
+            .upsert_mailbox(&other, "INBOX", Some('/'))
+            .expect("upsert mailbox");
+        let junk = store
+            .upsert_mailbox(&other, "Junk", Some('/'))
+            .expect("upsert mailbox");
+        let more = |uid, date, subject: &str, flags: &[&str]| {
+            let mut new = message(uid, subject, b"raw", "");
+            new.internal_date = date;
+            new.envelope.from = Some("Carla <carla@example.org>".to_owned());
+            new.flags = flags.iter().copied().collect();
+            new
+        };
+        let mut ids = Vec::new();
+        for (mailbox, messages) in [
+            (inbox, sortable_with_recipients()),
+            (
+                elsewhere,
+                vec![
+                    more(1, 200, "Beta blockers", &[]),
+                    more(2, 400, "Delta", &["\\Seen"]),
+                ],
+            ),
+            (junk, vec![more(1, 500, "Spam", &[])]),
+        ] {
+            ids.extend(store.insert_messages(mailbox, &messages).expect("insert"));
+        }
+        Self {
+            _data_dir: data_dir,
+            store,
+            inboxes: [inbox, elsewhere],
+            junk,
+            ids,
+        }
+    }
+
+    /// The numbers of the unread listed in the INBOXes, and of the read ones of `keep`, the
+    /// first of which is the selected one.
+    fn listed(
+        &self,
+        sort: hermod_protocol::MessageSort,
+        filter: &hermod_protocol::MessageFilter,
+        keep: &[MessageId],
+    ) -> Vec<usize> {
+        let keep = KeptMessages {
+            listed: keep,
+            selected: &keep[..keep.len().min(1)],
+        };
+        self.store
+            .unread_ids_across(&self.inboxes, sort, filter, keep)
+            .expect("list the unread")
+            .iter()
+            .map(|id| {
+                self.ids
+                    .iter()
+                    .position(|known| known == id)
+                    .expect("a listed id")
+                    + 1
+            })
+            .collect()
+    }
+
+    /// Read ones to keep, unread ones too, one of Junk and one that is gone.
+    fn keep(&self) -> [MessageId; 5] {
+        let ids = &self.ids;
+        [ids[6], ids[1], ids[3], ids[7], MessageId(9_999)]
+    }
+}
+
+/// The unread of two accounts as one list, in every order.
+#[test]
+fn the_unread_of_several_mailboxes_are_one_list() {
+    use hermod_protocol::{MessageFilter, MessageSort, SortKey};
+    let mail = TwoInboxes::new();
+    let newest = MessageSort::default();
+    let listed = |sort| mail.listed(sort, &MessageFilter::default(), &[]);
+    assert_eq!(listed(newest), [4, 6, 1]);
+    assert_eq!(listed(newest.choose(SortKey::Date)), [1, 6, 4]);
+    // Émile, bob@, Carla by name; beta, Beta blockers, Gamma by subject.
+    assert_eq!(listed(newest.choose(SortKey::From)), [4, 6, 1]);
+    assert_eq!(listed(newest.choose(SortKey::Subject)), [1, 6, 4]);
+    let none = mail.store.unread_ids_across(
+        &[],
+        newest,
+        &MessageFilter::default(),
+        KeptMessages::default(),
+    );
+    assert_eq!(none.unwrap(), []);
+}
+
+/// Read by now but kept, each is in its place and once; what is gone from the mailboxes is not.
+#[test]
+fn a_list_of_the_unread_keeps_the_read_ones_it_is_given() {
+    use hermod_protocol::{MessageFilter, MessageSort};
+    let mail = TwoInboxes::new();
+    let (newest, all, keep) = (
+        MessageSort::default(),
+        MessageFilter::default(),
+        mail.keep(),
+    );
+    assert_eq!(mail.listed(newest, &all, &keep), [7, 4, 6, 2, 1]);
+    // The other marks and the text narrow it; a kept one still needs the text.
+    let flagged = MessageFilter {
+        flagged: true,
+        ..MessageFilter::default()
+    };
+    assert_eq!(mail.listed(newest, &flagged, &[]), [4]);
+    // Of the kept ones 2 is flagged; 7 is not, but selected.
+    assert_eq!(mail.listed(newest, &flagged, &keep), [7, 4, 2]);
+    assert_eq!(mail.listed(newest, &quick_filter("beta"), &keep), [6, 1]);
+    // Deleted here, or moved to a mailbox not asked for: gone, kept or not.
+    mail.store.set_hidden(mail.ids[3], true).unwrap();
+    mail.store
+        .set_pending_mailbox(mail.ids[6], Some(mail.junk))
+        .unwrap();
+    assert_eq!(mail.listed(newest, &all, &keep), [6, 2, 1]);
 }
 
 /// The messages of [`sortable_with_recipients`] in an inbox, for the quick filter's tests.

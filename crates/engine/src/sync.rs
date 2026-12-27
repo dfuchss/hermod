@@ -670,6 +670,7 @@ fn special_use_attribute(special_use: SpecialUse) -> &'static str {
         SpecialUse::Archive => "\\Archive",
         SpecialUse::Drafts => "\\Drafts",
         SpecialUse::Flagged => "\\Flagged",
+        SpecialUse::Important => "\\Important",
         SpecialUse::Junk => "\\Junk",
         SpecialUse::Sent => "\\Sent",
         SpecialUse::Trash => "\\Trash",

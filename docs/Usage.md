@@ -10,6 +10,10 @@ On the first start, with no account yet, a short intro opens: add your account, 
 
 The **Help** menu in the sidebar footer has **Keyboard shortcuts** (also `?`), **Documentation** (opens these pages in your browser, after the usual confirmation of the address), **Intro tour** and **About Hermod** (version and license).
 
+## Where Hermod opens
+
+Hermod opens with the view it was closed with: the mail folder and its selected message, [All unread](#all-unread), the calendar or the contacts. If the message is gone by then, deleted or moved from another device, nothing is selected; if the folder or its account is gone, the first Inbox opens. An unread message shown again this way stays unread until you click it. A search, a filter and an open settings page do not come back.
+
 ## Adding an account
 
 Without an account Hermod shows a welcome page and the intro; later, accounts are added in Settings → Accounts. The welcome page can also **Import settings…** exported by another Hermod (as Settings → Accounts does).
@@ -55,6 +59,15 @@ Each account in the sidebar shows its connection state. When a server is unreach
 - **Attachments** can be saved (one or all). Documents, pictures, audio, video, calendars and contacts can also be opened with the system's app; anything else (programs, scripts, archives, web pages, attached messages) is only saved, after a warning. Opened and saved files are marked as downloaded (macOS quarantine, the Windows zone identifier), so the system's protections apply; legacy Office files (`.doc`, `.xls`, `.ppt`, `.rtf`) are opened only where that mark exists.
 - The badges beside the sender show [signatures, encryption and the domain check](Encryption).
 - **Addresses** (the sender, To and Cc) open a menu: *Add to contacts…* (a new card with the name and the address, in the default address book or Local), *Edit contact* for an address that belongs to a contact, *New message to…* and *Copy address*. See [Contacts and calendar](Contacts-and-Calendar#contacts).
+
+### All unread
+
+One list of the unread mail of all accounts, above them in the sidebar with its count. It is off at first: Settings → General → **All unread** switches it on. **Look in** chooses *Inboxes and folders* or *Inboxes only*, and **Accounts** leaves accounts out. Junk, Trash, Sent, Drafts and Archive (every folder with such a name) and the folders inside them never take part, nor do Gmail's Important and All Mail, which show mail of other folders again, nor folders that are not synced (see [Download options](#download-options-and-storage)).
+
+- Two more columns name each message's account and folder. A folder inside others shows its path; a long one loses its start, and the tooltip has all of it. Beside the reader and in a narrow window both are one label, `Work · Atlas`.
+- A message you read stays in the list until you open another folder; the calendar, the settings or a search do not count as one. Then it is gone from All unread. Its own folder keeps it as always.
+- **Move…** and dragging work for messages of one account at a time. Archive, Junk, Delete and the marks also work across accounts, each message in its own.
+- A mail that reached two of your accounts is listed twice, once for each.
 
 ### Message windows
 

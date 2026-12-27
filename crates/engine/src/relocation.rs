@@ -81,7 +81,7 @@ const NOT_COPIED: [&str; 2] = [LOCK_FILE, "index.sqlite-shm"];
 /// What Hermod itself writes at the top of a data directory: all that a move copies (but
 /// [`NOT_COPIED`]), a replacing copy replaces and the removal of an old copy deletes. A new
 /// file or folder of the mail data must be named here, or a move leaves it behind.
-const HERMOD_NAMES: [&str; 8] = [
+const HERMOD_NAMES: [&str; 9] = [
     "index.sqlite",
     "index.sqlite-wal",
     "index.sqlite-shm",
@@ -90,6 +90,7 @@ const HERMOD_NAMES: [&str; 8] = [
     "blobs",
     crate::rules::APPLIED_FILE,
     crate::reminders::FIRED_FILE,
+    crate::last_view::LAST_VIEW_FILE,
 ];
 
 /// What the data directory's folder may hold besides the mail data: the accounts file and the

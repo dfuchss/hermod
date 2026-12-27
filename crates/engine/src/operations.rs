@@ -393,7 +393,7 @@ impl MailboxRole {
 const ROLE_PREFIXES: [&str; 4] = ["INBOX.", "INBOX/", "[Gmail]/", "[Google Mail]/"];
 
 /// The name without one of [`ROLE_PREFIXES`] (`INBOX.Junk` is `Junk`).
-fn unprefixed(name: &str) -> &str {
+pub(crate) fn unprefixed(name: &str) -> &str {
     ROLE_PREFIXES
         .iter()
         .find_map(|prefix| {

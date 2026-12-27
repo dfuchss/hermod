@@ -392,7 +392,7 @@ fn with_current<T: Copy + Ord>(offered: &[T], current: T) -> Vec<T> {
     choices
 }
 
-/// Density, mail layout, calendar view and signature position: choices of a few.
+/// Density, mail layout, All unread, calendar view and signature position: choices of a few.
 #[component]
 fn GeneralChoices() -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -435,6 +435,7 @@ fn GeneralChoices() -> impl IntoView {
                 {layout(MailLayout::Columns, "Columns")}
             </div>
         </SettingRow>
+        <crate::all_unread::AllUnreadSettings />
         <SettingRow label="Calendar view" hint="What the calendar shows when it opens.">
             <div class="segmented">
                 {calendar_view(CalendarView::List, "List")}

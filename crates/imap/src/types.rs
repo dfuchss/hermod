@@ -5,13 +5,14 @@
 pub use hermod_core::{Flags, ModSeq, Uid, UidValidity};
 use std::ops::RangeInclusive;
 
-/// Special use of a mailbox (RFC 6154), as announced by LIST.
+/// Special use of a mailbox (RFC 6154, `Important` RFC 8457), as announced by LIST.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpecialUse {
     All,
     Archive,
     Drafts,
     Flagged,
+    Important,
     Junk,
     Sent,
     Trash,

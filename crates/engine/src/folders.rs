@@ -514,6 +514,7 @@ fn role_name(special_use: Option<&str>) -> &'static str {
         Some("\\archive") => "Archive",
         Some("\\all") => "All Mail",
         Some("\\flagged") => "Flagged",
+        Some("\\important") => "Important",
         _ => "special",
     }
 }

@@ -116,6 +116,15 @@ crate::tauri::commands! {
         keep: &[i64],
     ) -> Vec<i64>;
 
+    /// The message ids of All unread in `sort` order: the unread mail that passes `filter`, and
+    /// those of `keep` though they are read by now (those of `selected` whatever its marks).
+    pub(crate) fn list_all_unread(
+        sort: MessageSort,
+        filter: MessageFilter,
+        keep: &[i64],
+        selected: &[i64],
+    ) -> Vec<i64>;
+
     /// The rows of a list page by their message ids, in no particular order (those gone are
     /// left out).
     pub(crate) fn list_message_summaries(ids: &[i64]) -> Vec<MessageSummary>;

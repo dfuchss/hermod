@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Add account** tests the login to the incoming and the sending server before anything is saved; if one fails, the form stays open and names the server, and **Add without checking** adds the account anyway
 - The welcome page can start the intro tour again
 - The week view points to events above and below the visible hours, and marks the hour that is skipped or repeated when the clocks change
+- **All unread** above the accounts lists the unread mail of all accounts in one list, with the account and folder of each message. Switch it on in Settings → General, which also chooses the accounts and whether folders besides the inboxes take part. A message you read stays listed until you open another folder
 
 ### Changed
 
@@ -24,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - An event over several days is one bar over all of them in the week and the month, with its start and end time; the list says which day of the event it is
 - The week view opens at the first event of the week if that is before 07:00, and always with the current time in view; it keeps its place when calendars sync or you go to another week
 - Many events at the same time stay readable: the week shows as many side by side as fit and the rest behind "+N"; many all-day events and calendars fold up the same way
+- Hermod opens with the view it was closed with (folder, All unread, calendar or contacts) and the message that was selected
 
 ### Fixed
 
@@ -55,9 +57,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The keyboard focus stays on the same event when the calendar syncs
 - Calendar colours that match the background (white, pale yellow, black, navy) are visible in the light and the dark theme, and cancelled events are readable
 - Events without a title say so everywhere, and titles written from right to left are cut at the right end
-
-### Fixed
-
 - What an account downloads (Settings → Storage) still applies after a restart; before, Hermod went back to downloading everything, and the next change of the settings removed the choice from the accounts file
 
 ## [0.1.3] - 2026-12-22

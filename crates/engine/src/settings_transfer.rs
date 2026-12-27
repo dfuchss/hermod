@@ -286,6 +286,7 @@ impl<C: Connector> Engine<C> {
             user.preferences = config.preferences();
             user.preferences.contacts = contacts;
             user.undo_window = config.undo.window();
+            user.smart_inbox = config.smart_inbox.clone();
             old
         };
         self.save_or_restore(old).await

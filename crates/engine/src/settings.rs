@@ -12,7 +12,7 @@ use hermod_mime::{Draft, Mailbox};
 use hermod_protocol::{
     AccountSecurity, CalendarView, Density, GeneralSettings, Identity, IntroState, MailLayout,
     MessageSort, PinnedKey, ProtectionScheme, RevocationChoice, SchemeDefaults, Signature,
-    SignaturePosition,
+    SignaturePosition, SmartInbox,
 };
 use hermod_store::HtmlScope;
 use serde::{Deserialize, Serialize};
@@ -107,6 +107,8 @@ pub(crate) struct UserSettings {
     pub identities: Vec<IdentityConfig>,
     /// The named signatures (`[[signature]]`).
     pub signatures: Vec<Signature>,
+    /// The view All unread (`[smart_inbox]`).
+    pub smart_inbox: SmartInbox,
     /// How long changes wait (for [`Engine::hold_until`]); from the engine settings until
     /// the preferences change it.
     pub undo_window: Duration,
@@ -123,6 +125,7 @@ impl UserSettings {
             },
             identities: Vec::new(),
             signatures: Vec::new(),
+            smart_inbox: SmartInbox::default(),
             undo_window,
         }
     }

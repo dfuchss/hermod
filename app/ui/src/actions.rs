@@ -326,11 +326,13 @@ fn ReplyButtons(id: i64) -> impl IntoView {
 }
 
 /// Archive, Junk (or Not junk in Junk), Move and Delete for `targets`, mail of `account` in
-/// `mailbox` (both unknown in a search).
+/// `mailbox` (both unknown in a search); `mixed`: of several accounts, which cannot be moved
+/// together.
 #[component]
 fn TriageButtons(
     account: Signal<Option<String>>,
     mailbox: Signal<Option<String>>,
+    #[prop(optional)] mixed: Signal<bool>,
     targets: Callback<(), Vec<i64>>,
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -364,8 +366,9 @@ fn TriageButtons(
             <button
                 class="icon-button"
                 aria-label="Move to mailbox"
-                data-tooltip="Move to…  V"
+                data-tooltip=move || if mixed.get() { triage::MIXED_ACCOUNTS } else { "Move to…  V" }
                 data-shortcut="v"
+                disabled=move || mixed.get()
                 on:click=move |_| triage::request_move(ui, targets.run(()), account.get_untracked(), mailbox.get_untracked())
             >
                 <Icon icon=icondata::LuFolderInput />
@@ -396,18 +399,15 @@ fn TriageButtons(
     }
 }
 
-/// The open mailbox's account and name, for the bulk actions (None in a search).
-fn list_location(ui: Ui) -> (Signal<Option<String>>, Signal<Option<String>>) {
-    let open = move || {
-        ui.query
-            .with(|query| query.trim().is_empty())
-            .then(|| ui.mailbox.get())
-            .flatten()
-    };
-    (
-        Signal::derive(move || open().map(|mailbox| mailbox.account)),
-        Signal::derive(move || open().map(|mailbox| mailbox.name)),
-    )
+/// Where the selected messages are, for the bulk actions.
+fn selected_place(ui: Ui) -> Memo<triage::Place> {
+    Memo::new(move |_| {
+        let ids = ui.selection().with(|selection| {
+            ui.list()
+                .with(|ListData { order, .. }| selection.in_order(order))
+        });
+        triage::place_of(ui, &ids)
+    })
 }
 
 /// Over the list while several messages are selected: the count and the bulk actions.
@@ -415,7 +415,7 @@ fn list_location(ui: Ui) -> (Signal<Option<String>>, Signal<Option<String>>) {
 pub(crate) fn BulkBar() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let count = move || ui.selection().with(crate::selection::Selection::len);
-    let (account, mailbox) = list_location(ui);
+    let place = selected_place(ui);
     let targets = Callback::new(move |()| triage::selected_or(ui, None));
     view! {
         <Show when=move || { count() > 1 }>
@@ -443,7 +443,12 @@ pub(crate) fn BulkBar() -> impl IntoView {
                     </button>
                 </div>
                 <span class="toolbar-divider"></span>
-                <TriageButtons account mailbox targets />
+                <TriageButtons
+                    account=Signal::derive(move || place.with(|place| place.account.clone()))
+                    mailbox=Signal::derive(move || place.with(|place| place.mailbox.clone()))
+                    mixed=Signal::derive(move || place.with(|place| place.mixed))
+                    targets
+                />
             </div>
         </Show>
     }
@@ -480,6 +485,8 @@ pub(crate) fn BulkSummary() -> impl IntoView {
         })
     };
     let targets = move || triage::selected_or(ui, None);
+    let place = selected_place(ui);
+    let mixed = move || place.with(|place| place.mixed);
     view! {
         <div class="empty-state bulk-summary">
             <ul class="bulk-stack" aria-label="Selected messages">{shown}</ul>
@@ -489,10 +496,14 @@ pub(crate) fn BulkSummary() -> impl IntoView {
                 <button on:click=move |_| triage::request(ui, Triage::Archive, targets())>
                     <Icon icon=icondata::LuArchive />"Archive"
                 </button>
-                <button on:click=move |_| {
-                    let (account, mailbox) = (triage::open_account(ui), ui.mailbox.get_untracked().map(|open| open.name));
-                    triage::request_move(ui, targets(), account, mailbox);
-                }>
+                <button
+                    disabled=mixed
+                    data-tooltip=move || mixed().then_some(triage::MIXED_ACCOUNTS)
+                    on:click=move |_| {
+                        let place = place.get_untracked();
+                        triage::request_move(ui, targets(), place.account, place.mailbox);
+                    }
+                >
                     <Icon icon=icondata::LuFolderInput />"Move…"
                 </button>
                 <button class="danger-text" on:click=move |_| triage::request(ui, Triage::Delete, targets())>

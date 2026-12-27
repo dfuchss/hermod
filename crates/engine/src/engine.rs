@@ -195,6 +195,8 @@ pub struct Engine<C: Connector> {
     /// The data directory is being moved ([`Self::begin_relocation`]): no actor starts, no
     /// reminder is checked and the rules memory is not written.
     pub(crate) relocating: crate::relocation::Pause,
+    /// The view that was open last (`last_view.rs`).
+    pub(crate) last_view: crate::last_view::LastViewFile,
 }
 
 impl<C: Connector> Engine<C> {
@@ -243,6 +245,7 @@ impl<C: Connector> Engine<C> {
                 data_dir.join(crate::reminders::FIRED_FILE),
             )),
             relocating,
+            last_view: crate::last_view::LastViewFile::new(data_dir),
         })
     }
 
@@ -435,8 +438,12 @@ impl<C: Connector> Engine<C> {
         Ok(())
     }
 
-    /// Stops every actor and waits until their connections are logged out.
+    /// Writes the open view if it waits for that, stops every actor and waits until their
+    /// connections are logged out.
     pub async fn shutdown(&self) {
+        // First, as logging out may take longer than the app waits. If it fails, the next start
+        // opens the view saved before.
+        let _ = self.flush_last_view().await;
         let actors: Vec<ActorHandle> = self.actors.lock().await.drain().map(|(_, a)| a).collect();
         for actor in actors {
             drop(actor.commands);
@@ -463,12 +470,21 @@ impl<C: Connector> Engine<C> {
         let account = config.id;
         let mailboxes = self.visible_mailboxes(&account).await?;
         let options = self.downloads.of(&account);
+        let smart_inbox = self.smart_inbox();
+        let unread_shown = if smart_inbox.all_unread && smart_inbox.includes(account.as_str()) {
+            crate::smart_inbox::members(&mailboxes, smart_inbox.folders)
+        } else {
+            std::collections::HashSet::new()
+        };
         Ok(mailboxes
             .into_iter()
             .map(|mailbox| {
                 let synced = local || options.syncs(&mailbox.name);
+                // What is read elsewhere shows only in a mailbox that is synced.
+                let in_all_unread = synced && unread_shown.contains(&mailbox.id);
                 let mut summary = dto::mailbox_summary(&account, mailbox);
                 summary.synced = synced;
+                summary.in_all_unread = in_all_unread;
                 summary
             })
             .collect())

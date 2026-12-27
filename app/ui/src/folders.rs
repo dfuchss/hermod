@@ -676,6 +676,7 @@ mod tests {
             message_count: 0,
             unread_count: 0,
             synced: true,
+            in_all_unread: false,
         }
     }
 

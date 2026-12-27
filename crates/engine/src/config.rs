@@ -533,6 +533,12 @@ pub struct Config {
         skip_serializing_if = "crate::settings::ContactsSettings::is_default"
     )]
     pub contacts: crate::settings::ContactsSettings,
+    /// The view All unread over several accounts (`[smart_inbox]`).
+    #[serde(
+        default,
+        skip_serializing_if = "hermod_protocol::SmartInbox::is_default"
+    )]
+    pub smart_inbox: hermod_protocol::SmartInbox,
     /// Named signatures (`[[signature]]`), which the identities choose.
     #[serde(default, rename = "signature", skip_serializing_if = "Vec::is_empty")]
     pub signatures: Vec<hermod_protocol::Signature>,
@@ -1052,6 +1058,14 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), text);
     }
 
+    fn chosen_smart_inbox() -> hermod_protocol::SmartInbox {
+        hermod_protocol::SmartInbox {
+            all_unread: true,
+            folders: hermod_protocol::SmartFolders::Inboxes,
+            leave_out: vec!["full".to_owned()],
+        }
+    }
+
     #[test]
     fn every_account_and_app_setting_round_trips_through_the_file() {
         let directory = tempfile::TempDir::new().unwrap();
@@ -1088,6 +1102,7 @@ mod tests {
             contacts: crate::settings::ContactsSettings {
                 local_default: true,
             },
+            smart_inbox: chosen_smart_inbox(),
             signatures: vec![hermod_protocol::Signature {
                 id: "s1".to_owned(),
                 name: "Sales".to_owned(),

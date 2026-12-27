@@ -23,6 +23,10 @@
 //! another folder opens. Search hits keep the search's own order and are not filtered; beyond
 //! one folder each names its folder (a column of its own above the reader, beside the sender
 //! next to it).
+//!
+//! All unread ([`crate::all_unread`]) is listed as a mailbox is, across accounts: each row names
+//! its account and its folder's path (in two columns above the reader, as `Work · Atlas` where
+//! there is less room), and a message read there stays until another folder opens.
 
 use crate::api;
 use crate::format;
@@ -249,6 +253,11 @@ impl Mark {
         }
     }
 
+    /// The tooltip of the filter's toggle in All unread, where one of them has nothing to do.
+    fn resting_title(self) -> Option<&'static str> {
+        (self == Self::Unread).then_some("All unread lists only unread messages")
+    }
+
     /// The tooltip of a row's cell of this mark, which it has (`on`) or not.
     fn toggle_title(self, on: bool) -> &'static str {
         match (self, on) {
@@ -307,6 +316,8 @@ pub(crate) struct MessageRow {
     pub date: String,
     /// The folder of a search hit beyond one folder: its name and, for the tooltip, its path.
     pub folder: Option<(String, String)>,
+    /// The account, where the list names it too (All unread).
+    pub account: Option<String>,
 }
 
 impl MessageRow {
@@ -344,6 +355,7 @@ impl MessageRow {
             },
             date,
             folder: None,
+            account: None,
         }
     }
 
@@ -357,11 +369,69 @@ impl MessageRow {
     }
 }
 
-/// Whether the list names each row's folder: search hits beyond one folder.
-fn shows_folders(source: Option<&ListSource>) -> bool {
-    match source {
-        Some(ListSource::Search(search)) => !matches!(search.scope, SearchScope::Mailbox(_)),
-        _ => false,
+/// What each row names of where its message is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Places {
+    /// Nothing: the list is of one folder.
+    None,
+    /// The folder: search hits beyond one folder.
+    Folder,
+    /// The account and the folder: All unread.
+    AccountAndFolder,
+}
+
+impl Places {
+    fn of(source: Option<&ListSource>) -> Self {
+        match source {
+            Some(ListSource::Search(search))
+                if !matches!(search.scope, SearchScope::Mailbox(_)) =>
+            {
+                Self::Folder
+            }
+            Some(ListSource::AllUnread(_)) => Self::AccountAndFolder,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Whether the list is one of stored mail that is sorted and filtered here: a mailbox or All
+/// unread, not search hits.
+fn is_folder_list(source: Option<&ListSource>) -> bool {
+    matches!(
+        source,
+        Some(ListSource::Mailbox(_) | ListSource::AllUnread(_))
+    )
+}
+
+/// The filter as it applies to `source`: All unread needs none for the unread.
+fn filter_of(source: Option<&ListSource>, mut filter: MessageFilter) -> MessageFilter {
+    if matches!(source, Some(ListSource::AllUnread(_))) {
+        filter.unread = false;
+    }
+    filter
+}
+
+/// Names on `row` where the message of `summary` is, as `places` asks.
+fn name_place(
+    row: &mut MessageRow,
+    summary: &MessageSummary,
+    places: Places,
+    mailboxes: &HashMap<String, Vec<MailboxSummary>>,
+) {
+    let Some(mailbox) = summary.mailbox else {
+        return;
+    };
+    match places {
+        Places::None => {}
+        Places::Folder => row.folder = folder_label(mailboxes, mailbox),
+        Places::AccountAndFolder => {
+            let found = mailboxes.values().flatten().find(|it| it.id == mailbox);
+            if let Some(found) = found {
+                row.account = Some(found.account.clone());
+                row.folder = folder_label(mailboxes, mailbox)
+                    .map(|(name, _)| (name, crate::tree::path_label(found)));
+            }
+        }
     }
 }
 
@@ -390,6 +460,9 @@ fn folder_label(
 fn list_label(ui: Ui) -> String {
     if !ui.query.with(|query| query.trim().is_empty()) {
         return "Messages found by the search".to_owned();
+    }
+    if ui.all_unread().is_open() {
+        return "All unread messages".to_owned();
     }
     let Some(open) = ui.mailbox.get() else {
         return "Messages".to_owned();
@@ -453,24 +526,31 @@ struct ListQuery {
 enum Listed {
     /// The ids of a mailbox's messages.
     Mailbox(Vec<i64>),
+    /// Those of All unread.
+    AllUnread(Vec<i64>),
     /// The first page of a search's hits.
     Hits(SearchPage),
     /// The hits of a search on the servers.
     ServerHits(ServerSearchResult),
 }
 
-/// Asks for the order of `source`: a mailbox's as `query` says, with the messages in `keep`;
-/// of a search as many hits as were `shown`.
+/// Asks for the order of `source`: a mailbox's as `query` says, with the messages to keep (the
+/// first of `kept`); that of All unread also with those listed in this visit (the second); of a
+/// search as many hits as were `shown`.
 async fn fetch_order(
     source: Option<ListSource>,
     query: ListQuery,
-    keep: &[i64],
+    kept: (&[i64], &[i64]),
     shown: usize,
 ) -> Result<Listed, String> {
+    let (keep, visited) = kept;
+    let sort = requested_sort(query.sort, query.outgoing);
     match source {
         None => Ok(Listed::Mailbox(Vec::new())),
+        Some(ListSource::AllUnread(_)) => api::list_all_unread(sort, query.filter, visited, keep)
+            .await
+            .map(Listed::AllUnread),
         Some(ListSource::Mailbox(mailbox)) => {
-            let sort = requested_sort(query.sort, query.outgoing);
             api::list_message_ids(mailbox.id, sort, query.filter, keep)
                 .await
                 .map(Listed::Mailbox)
@@ -507,8 +587,8 @@ impl Loading {
 
     /// Loads the ids of the list (search hits come with their summaries, a page at a time); a
     /// mailbox's as `query` asks. With `reveal` (the order changed) the focused row is
-    /// scrolled into view once the order is in.
-    fn load_order(self, ui: Ui, query: ListQuery, reveal: Option<NodeRef<html::Div>>) {
+    /// scrolled into view once the order is in, as is the message of the last time.
+    fn load_order(self, ui: Ui, query: ListQuery, container: NodeRef<html::Div>, reveal: bool) {
         let generation = self.generation.get_value() + 1;
         self.generation.set_value(generation);
         self.more.set_value(false);
@@ -516,16 +596,22 @@ impl Loading {
         let searching = matches!(source, Some(ListSource::Search(_)));
         // A reload (after a change) lists again as many hits as were shown.
         let shown = ui.list().with_untracked(|list| list.order.len());
+        let folder = is_folder_list(source.as_ref());
         let keep = self.kept_ids(ui, &query.filter);
+        let visited = ui.all_unread().visited();
         leptos::task::spawn_local(async move {
-            let listed = fetch_order(source, query, &keep, shown).await;
+            let listed = fetch_order(source, query, (&keep, &visited), shown).await;
             // Before anything of the answer is kept: a late one to an earlier search must not
-            // move the paging of the current one.
+            // move the paging of the current one, nor one of All unread count for a later visit.
             if !self.current(generation) {
                 return;
             }
             let ids = listed.map(|listed| match listed {
                 Listed::Mailbox(ids) => ids,
+                Listed::AllUnread(ids) => {
+                    ui.all_unread().listed(&ids);
+                    ids
+                }
                 Listed::Hits(page) => self.take_hits(ui, page),
                 Listed::ServerHits(result) => self.take_server_hits(ui, result),
             });
@@ -536,11 +622,12 @@ impl Loading {
             };
             ui.selection()
                 .update(|selection| selection.keep_listed(&ids));
+            let restored = ui.restore_message(folder, &ids);
             ui.list().update(|list| list.order = ids);
             self.pages.update_value(HashSet::clear);
             self.loaded.set(true);
             self.epoch.update(|epoch| *epoch += 1);
-            if let Some(container) = reveal {
+            if reveal || restored {
                 request_animation_frame(move || reveal_focus(ui, container));
             }
         });
@@ -626,11 +713,14 @@ impl Loading {
     }
 
     /// Loads the summaries of the pages in `pages` not loaded yet, by the ids in them (a
-    /// mailbox only; search hits came with the order).
+    /// mailbox or All unread; search hits came with the order).
     fn load_pages(self, ui: Ui, pages: Vec<usize>) {
-        let Some(ListSource::Mailbox(_)) = self.source.get_untracked() else {
+        if !self
+            .source
+            .with_untracked(|source| is_folder_list(source.as_ref()))
+        {
             return;
-        };
+        }
         let generation = self.generation.get_value();
         for page in pages {
             if !self
@@ -708,7 +798,11 @@ fn near_end(rows: &[(usize, i64)], listed: usize) -> bool {
 /// The identity of a source: the same mailbox or search, whatever its counts and revision.
 fn identity(source: Option<&ListSource>) -> Option<(String, String)> {
     match source {
-        Some(ListSource::Mailbox(mailbox)) => Some((mailbox.account.clone(), mailbox.name.clone())),
+        Some(ListSource::Mailbox(mailbox)) => {
+            Some((mailbox.account.clone(), mailbox.id.to_string()))
+        }
+        // No account has an empty id.
+        Some(ListSource::AllUnread(_)) => Some((String::new(), String::new())),
         Some(ListSource::Search(search)) => Some((
             format!("{:?} {:?}", search.scope, search.sort),
             search.query.clone(),
@@ -748,11 +842,13 @@ fn follow_source(
     let revision = Memo::new(move |_| ui.list().with(|list| list.revision));
     let sort = Memo::new(move |_| list_sort());
     Effect::new(move |previous: Option<ListQuery>| {
-        loading.source.with(|_| ());
+        let filter = loading
+            .source
+            .with(|source| filter_of(source.as_ref(), ui.list_filter().get()));
         revision.with(|_| ());
         let query = ListQuery {
             sort: sort.get(),
-            filter: ui.list_filter().get(),
+            filter,
             outgoing: outgoing.get(),
         };
         // Sorted or filtered again: the focused message stays in view (not the scroll
@@ -760,7 +856,7 @@ fn follow_source(
         let changed = previous.is_some_and(|previous| {
             (previous.sort, &previous.filter) != (query.sort, &query.filter)
         });
-        loading.load_order(ui, query.clone(), changed.then_some(container));
+        loading.load_order(ui, query.clone(), container, changed);
         query
     });
 }
@@ -777,9 +873,9 @@ fn follow_kept(ui: Ui, loading: Loading) {
             return;
         }
         loading.touched.update_value(HashSet::clear);
-        let filter = ui.list_filter().get_untracked();
-        let mailbox = matches!(loading.source.get_untracked(), Some(ListSource::Mailbox(_)));
-        if !filter.has_marks() || !mailbox {
+        let source = loading.source.get_untracked();
+        let filter = filter_of(source.as_ref(), ui.list_filter().get_untracked());
+        if !filter.has_marks() || !is_folder_list(source.as_ref()) {
             return;
         }
         let stale = ui.list().with_untracked(|ListData { order, rows, .. }| {
@@ -960,7 +1056,27 @@ fn click_row(ui: Ui, id: i64, event: &web_sys::MouseEvent) {
                 .update(|selection| selection.extend_to(order, id));
         });
     } else {
+        ui.restore().clicked(id);
         ui.selection().set(Selection::single(id));
+    }
+}
+
+/// The hint without an open mailbox: pick one, or that there are none yet.
+fn no_mailbox_hint(has_folders: bool) -> (icondata::Icon, String, String, bool) {
+    if has_folders {
+        (
+            icondata::LuInbox,
+            "No mailbox open".to_owned(),
+            "Pick a mailbox in the sidebar.".to_owned(),
+            false,
+        )
+    } else {
+        (
+            icondata::LuFolder,
+            "No folders yet".to_owned(),
+            "They appear in the sidebar once Hermod has connected to the server.".to_owned(),
+            false,
+        )
     }
 }
 
@@ -972,47 +1088,47 @@ fn empty_hint(
     empty: bool,
     filter: &MessageFilter,
     has_folders: bool,
+    all_read: impl FnOnce() -> (String, String),
 ) -> Option<(icondata::Icon, String, String, bool)> {
     let text = filter.text.trim();
+    let (all_unread, which) = match source {
+        Some(ListSource::AllUnread(_)) => (true, "unread messages"),
+        _ => (false, "messages in this folder"),
+    };
     Some(match source {
-        None if !has_folders => (
-            icondata::LuFolder,
-            "No folders yet".to_owned(),
-            "They appear in the sidebar once Hermod has connected to the server.".to_owned(),
-            false,
-        ),
-        None => (
-            icondata::LuInbox,
-            "No mailbox open".to_owned(),
-            "Pick a mailbox in the sidebar.".to_owned(),
-            false,
-        ),
-        Some(ListSource::Mailbox(_)) if empty => match (filter_names(filter), text.is_empty()) {
-            (Some(names), true) => (
-                icondata::LuInbox,
-                "No matching messages".to_owned(),
-                format!("No messages in this folder match the filter ({names})."),
-                true,
-            ),
-            (Some(names), false) => (
-                icondata::LuListFilter,
-                "No matching messages".to_owned(),
-                format!("No messages in this folder match “{text}” and the filter ({names})."),
-                true,
-            ),
-            (None, false) => (
-                icondata::LuListFilter,
-                "No matching messages".to_owned(),
-                format!("No messages in this folder match “{text}”."),
-                true,
-            ),
-            (None, true) => (
-                icondata::LuInbox,
-                "No messages".to_owned(),
-                "This mailbox is empty.".to_owned(),
-                false,
-            ),
-        },
+        None => no_mailbox_hint(has_folders),
+        Some(ListSource::Mailbox(_) | ListSource::AllUnread(_)) if empty => {
+            match (filter_names(filter), text.is_empty()) {
+                (Some(names), true) => (
+                    icondata::LuInbox,
+                    "No matching messages".to_owned(),
+                    format!("No {which} match the filter ({names})."),
+                    true,
+                ),
+                (Some(names), false) => (
+                    icondata::LuListFilter,
+                    "No matching messages".to_owned(),
+                    format!("No {which} match “{text}” and the filter ({names})."),
+                    true,
+                ),
+                (None, false) => (
+                    icondata::LuListFilter,
+                    "No matching messages".to_owned(),
+                    format!("No {which} match “{text}”."),
+                    true,
+                ),
+                (None, true) if all_unread => {
+                    let (title, text) = all_read();
+                    (icondata::LuCircleCheck, title, text, false)
+                }
+                (None, true) => (
+                    icondata::LuInbox,
+                    "No messages".to_owned(),
+                    "This mailbox is empty.".to_owned(),
+                    false,
+                ),
+            }
+        }
         Some(ListSource::Search(search)) if empty => (
             icondata::LuSearchX,
             "No results".to_owned(),
@@ -1038,12 +1154,15 @@ fn ListEmptyState(source: Memo<Option<ListSource>>, loaded: RwSignal<bool>) -> i
     let ui = expect_context::<Ui>();
     move || {
         let empty = loaded.get() && ui.list().with(|list| list.order.is_empty());
-        let filter = ui.list_filter().get();
         let has_folders = ui
             .mailboxes
             .with(|all| all.values().any(|folders| !folders.is_empty()));
-        let (icon, title, text, filtered) =
-            source.with(|source| empty_hint(source.as_ref(), empty, &filter, has_folders))?;
+        let (icon, title, text, filtered) = source.with(|source| {
+            let filter = filter_of(source.as_ref(), ui.list_filter().get());
+            empty_hint(source.as_ref(), empty, &filter, has_folders, || {
+                crate::all_unread::empty_text(ui)
+            })
+        })?;
         Some(view! {
             <div class="empty-state list-empty">
                 <div class="empty-icon"><Icon icon /></div>
@@ -1067,7 +1186,7 @@ fn Row(
     index: usize,
     id: i64,
     outgoing: Memo<bool>,
-    folders: Memo<bool>,
+    places: Memo<Places>,
     touched: StoredValue<HashSet<i64>>,
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -1077,14 +1196,14 @@ fn Row(
         // Followed: after midnight the times of yesterday's mail become dates.
         let now = today.now();
         let outgoing = outgoing.get();
-        let named = folders.get();
+        let places = places.get();
         ui.list().with(|ListData { rows, .. }| {
             rows.get(&id).map(|summary| {
                 let mut row = MessageRow::from_summary(summary, now, outgoing);
-                row.folder = summary
-                    .mailbox
-                    .filter(|_| named)
-                    .and_then(|mailbox| ui.mailboxes.with(|all| folder_label(all, mailbox)));
+                if places != Places::None {
+                    ui.mailboxes
+                        .with(|all| name_place(&mut row, summary, places, all));
+                }
                 row
             })
         })
@@ -1149,7 +1268,7 @@ fn Row(
             {move || row.get().map_or_else(
                 || view! { <div class="row skeleton" role="gridcell" aria-busy="true"></div> }.into_any(),
                 |row| if stacked() {
-                    view! { <LineContent row touched folders=folders.get() /> }.into_any()
+                    view! { <LineContent row touched places=places.get() /> }.into_any()
                 } else {
                     view! { <RowContent row touched /> }.into_any()
                 },
@@ -1243,6 +1362,55 @@ fn MarkCell(
     }
 }
 
+/// The tooltip of where a message is, `Work · Projects / Atlas`; the folder's path alone without
+/// an `account`.
+fn place_title(account: Option<&str>, path: &str) -> String {
+    account.map_or_else(|| path.to_owned(), |account| format!("{account} · {path}"))
+}
+
+/// The combined label of where a message is, `Work · Atlas`. The account gives way first when
+/// there is no room for both, so the folder is always named.
+fn place_label(account: Option<String>, folder: String) -> impl IntoView {
+    view! {
+        {account.map(|account| view! {
+            <span class="place-account ellipsis">{account}</span>
+            <span class="place-dot">" · "</span>
+        })}
+        <span class="place-folder ellipsis">{folder}</span>
+    }
+}
+
+/// The cells of a one-line row that say where its message is. In All unread those of the
+/// account and the folder's path (too long, it loses its start: the folder itself is its end),
+/// and one cell for both that a narrow window shows instead.
+fn place_cells(
+    places: Places,
+    account: Option<String>,
+    folder: Option<(String, String)>,
+) -> AnyView {
+    let (name, path) = folder.unwrap_or_default();
+    match places {
+        Places::None => ().into_any(),
+        Places::Folder => view! {
+            <span class="folder ellipsis" role="gridcell" title=path>{name}</span>
+        }
+        .into_any(),
+        Places::AccountAndFolder => {
+            // Not known yet: its cells stay, empty.
+            let title = account
+                .as_deref()
+                .map(|account| place_title(Some(account), &path));
+            let both = title.is_some().then(|| place_label(account.clone(), name));
+            view! {
+                <span class="account-name ellipsis" role="gridcell" title=account.clone()>{account.clone()}</span>
+                <span class="folder folder-path ellipsis" role="gridcell" title=path.clone()><bdi>{path.clone()}</bdi></span>
+                <span class="folder folder-both" role="gridcell" title=title>{both}</span>
+            }
+            .into_any()
+        }
+    }
+}
+
 /// A row beside the reader: the unread dot at its start, sender and date over the subject
 /// and the marks.
 #[component]
@@ -1258,6 +1426,7 @@ fn RowContent(row: MessageRow, touched: StoredValue<HashSet<i64>>) -> impl IntoV
         from,
         date,
         folder,
+        account,
     } = row;
     let (from_tooltip, subject_tooltip) = (from.clone(), subject.clone());
     view! {
@@ -1265,8 +1434,9 @@ fn RowContent(row: MessageRow, touched: StoredValue<HashSet<i64>>) -> impl IntoV
             <MarkCell id mark=Mark::Unread on=unread touched inline=true />
             <div class="row-top">
                 <span class="sender ellipsis" title=from_tooltip>{from}</span>
-                {folder.map(|(name, path)| view! {
-                    <span class="folder-tag ellipsis" title=path>{name}</span>
+                {folder.map(|(name, path)| {
+                    let title = place_title(account.as_deref(), &path);
+                    view! { <span class="folder-tag" title=title>{place_label(account, name)}</span> }
                 })}
                 <span class="date">{date}</span>
             </div>
@@ -1286,13 +1456,13 @@ fn RowContent(row: MessageRow, touched: StoredValue<HashSet<i64>>) -> impl IntoV
 }
 
 /// A row of the stacked layout, one line of cells under the column headers: unread, flag,
-/// sender (or recipients), subject, with `folders` the folder, attachment, answered, date. A
+/// sender (or recipients), subject, where it is as `places` asks, attachment, answered, date. A
 /// mark's cell stays when the message has not got it, so the columns line up.
 #[component]
 fn LineContent(
     row: MessageRow,
     touched: StoredValue<HashSet<i64>>,
-    folders: bool,
+    places: Places,
 ) -> impl IntoView {
     let MessageRow {
         id,
@@ -1305,11 +1475,15 @@ fn LineContent(
         from,
         date,
         folder,
+        account,
     } = row;
     let (from_tooltip, subject_tooltip) = (from.clone(), subject.clone());
-    let (folder_name, folder_path) = folder.unwrap_or_default();
     view! {
-        <div class="row line" class:with-folder=folders>
+        <div
+            class="row line"
+            class:with-folder={places == Places::Folder}
+            class:with-account={places == Places::AccountAndFolder}
+        >
             <MarkCell id mark=Mark::Unread on=unread touched />
             <MarkCell id mark=Mark::Flagged on=flagged touched />
             <span class="sender ellipsis" role="gridcell" title=from_tooltip>{from}</span>
@@ -1317,9 +1491,7 @@ fn LineContent(
                 {encrypted_subject.then(|| view! { <Icon icon=icondata::LuLock /> })}
                 {subject}
             </span>
-            {folders.then(|| view! {
-                <span class="folder ellipsis" role="gridcell" title=folder_path>{folder_name}</span>
-            })}
+            {place_cells(places, account, folder)}
             <span class="mark" role="gridcell">{mark_symbol(Mark::Attachments, has_attachments)}</span>
             <span class="mark" role="gridcell">
                 {answered.then(|| view! { <span aria-label="Answered"><Icon icon=icondata::LuReply /></span> })}
@@ -1337,18 +1509,32 @@ fn LineContent(
 fn ColumnHeaders(
     source: Memo<Option<ListSource>>,
     outgoing: Memo<bool>,
-    folders: Memo<bool>,
+    places: Memo<Places>,
 ) -> impl IntoView {
     view! {
         <div class="list-columns" role="rowgroup">
-            <div class="row line" class:with-folder=folders role="row" aria-rowindex="1">
+            <div
+                class="row line"
+                class:with-folder=move || places.get() == Places::Folder
+                class:with-account=move || places.get() == Places::AccountAndFolder
+                role="row"
+                aria-rowindex="1"
+            >
                 <FilterHeader source mark=Mark::Unread />
                 <FilterHeader source mark=Mark::Flagged />
                 <ColumnHeader source outgoing sort_key=SortKey::From />
                 <ColumnHeader source outgoing sort_key=SortKey::Subject />
-                {move || folders.get().then(|| view! {
-                    <span role="columnheader" class="column-folder">"Folder"</span>
-                })}
+                {move || match places.get() {
+                    Places::None => ().into_any(),
+                    Places::Folder => view! {
+                        <span role="columnheader" class="column-folder">"Folder"</span>
+                    }.into_any(),
+                    Places::AccountAndFolder => view! {
+                        <span role="columnheader" class="column-account">"Account"</span>
+                        <span role="columnheader" class="column-folder folder-path">"Folder"</span>
+                        <span role="columnheader" class="column-folder folder-both">"Folder"</span>
+                    }.into_any(),
+                }}
                 <FilterHeader source mark=Mark::Attachments />
                 <span role="columnheader" class="column-icon" data-tooltip="Answered">
                     <span class="visually-hidden">"Answered"</span>
@@ -1389,7 +1575,7 @@ fn ColumnHeader(
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let key = sort_key;
-    let sortable = move || source.with(|source| matches!(source, Some(ListSource::Mailbox(_))));
+    let sortable = move || source.with(|source| is_folder_list(source.as_ref()));
     let active = move || sortable() && list_sort().key == key;
     view! {
         <span
@@ -1429,13 +1615,18 @@ fn filter_symbol(mark: Mark) -> AnyView {
 fn FilterToggle(mark: Mark, enabled: Signal<bool>, button_class: &'static str) -> impl IntoView {
     let ui = expect_context::<Ui>();
     let on = move || enabled.get() && ui.list_filter().with(|filter| mark.is_on(filter));
+    let title = move || {
+        mark.resting_title()
+            .filter(|_| ui.all_unread().is_open() && listing_mailbox(ui))
+            .unwrap_or_else(|| mark.filter_title(on()))
+    };
     view! {
         <button
             type="button"
             class=button_class
             aria-label=mark.label()
             aria-pressed=move || on().to_string()
-            data-tooltip=move || mark.filter_title(on())
+            data-tooltip=title
             disabled=move || !enabled.get()
             on:click=move |_| ui
                 .list_filter()
@@ -1450,7 +1641,10 @@ fn FilterToggle(mark: Mark, enabled: Signal<bool>, button_class: &'static str) -
 #[component]
 fn FilterHeader(source: Memo<Option<ListSource>>, mark: Mark) -> impl IntoView {
     let enabled = Signal::derive(move || {
-        source.with(|source| matches!(source, Some(ListSource::Mailbox(_))))
+        source.with(|source| match source {
+            Some(ListSource::AllUnread(_)) => mark != Mark::Unread,
+            source => is_folder_list(source.as_ref()),
+        })
     });
     view! {
         <span role="columnheader" class="column-icon">
@@ -1599,6 +1793,13 @@ pub(crate) fn QuickFilter() -> impl IntoView {
     let ui = expect_context::<Ui>();
     let field = QuickFilterField::new(ui);
     let active = move || ui.list_filter().with(|filter| !filter.text.is_empty());
+    let label = move || {
+        if ui.all_unread().is_open() {
+            "Filter this list"
+        } else {
+            "Filter this folder"
+        }
+    };
     view! {
         <div class="quick-filter" class:active=active>
             <Icon icon=icondata::LuListFilter />
@@ -1606,8 +1807,8 @@ pub(crate) fn QuickFilter() -> impl IntoView {
                 {..crate::technical_text::technical_text()}
                 type="text"
                 autocomplete="off"
-                placeholder="Filter this folder"
-                aria-label="Filter this folder"
+                placeholder=label
+                aria-label=label
                 node_ref=field.input
                 prop:value=move || field.typed.get()
                 on:input=move |event| field.typed_text(event_target_value(&event))
@@ -1671,10 +1872,11 @@ fn SearchStatus(loading: Loading) -> impl IntoView {
     view! { <p class="visually-hidden search-status" role="status" aria-live="polite">{text}</p> }
 }
 
-/// Whether the list shows a mailbox, not search hits. Read in a reactive context, it tracks
-/// both.
+/// Whether the list shows a mailbox or All unread, not search hits. Read in a reactive context,
+/// it tracks them.
 pub(crate) fn listing_mailbox(ui: Ui) -> bool {
-    ui.mailbox.with(Option::is_some) && ui.query.with(|query| query.trim().is_empty())
+    (ui.mailbox.with(Option::is_some) || ui.all_unread().is_open())
+        && ui.query.with(|query| query.trim().is_empty())
 }
 
 /// By the quick filter: what the icon filters hide, `Filtered: unread, flagged`, so that a
@@ -1685,7 +1887,13 @@ pub(crate) fn FilterHint() -> impl IntoView {
     move || {
         let hint = ui
             .list_filter()
-            .with(filter_hint)
+            .with(|filter| {
+                let unread = filter.unread && !ui.all_unread().is_open();
+                filter_hint(&MessageFilter {
+                    unread,
+                    ..filter.clone()
+                })
+            })
             .filter(|_| listing_mailbox(ui))?;
         Some(view! { <span class="list-filter-hint">{hint}</span> })
     }
@@ -1733,7 +1941,7 @@ pub(crate) fn ListControls() -> impl IntoView {
                     {Mark::FILTERS.into_iter().map(|mark| view! {
                         <FilterToggle
                             mark
-                            enabled=Signal::derive(|| true)
+                            enabled=Signal::derive(move || mark != Mark::Unread || !ui.all_unread().is_open())
                             button_class="sort-toggle filter-toggle"
                         />
                     }).collect_view()}
@@ -1848,10 +2056,11 @@ pub(crate) fn MessageList() -> impl IntoView {
     let menus = use_context::<crate::row_menu::RowMenus>();
     let source = Memo::new(move |_| {
         crate::state::list_source(ui.mailbox.get(), &ui.query.get(), ui.search.get())
+            .or_else(|| ui.all_unread().revision().map(ListSource::AllUnread))
     });
     let loading = Loading::new(source);
     let outgoing = Memo::new(move |_| showing_outgoing(ui));
-    let folders = Memo::new(move |_| source.with(|source| shows_folders(source.as_ref())));
+    let places = Memo::new(move |_| source.with(|source| Places::of(source.as_ref())));
     let container = NodeRef::<html::Div>::new();
     let (scroll_top, viewport) = (RwSignal::new(0), RwSignal::new(800));
     follow_source(ui, loading, container, scroll_top, outgoing);
@@ -1881,14 +2090,14 @@ pub(crate) fn MessageList() -> impl IntoView {
             aria-rowcount=move || count.get() + header_rows()
             on:keydown=move |event| list_keys(ui, loading, &event)
         >
-            {move || stacked().then(|| view! { <ColumnHeaders source outgoing folders /> })}
+            {move || stacked().then(|| view! { <ColumnHeaders source outgoing places /> })}
             <div class="message-list" node_ref=container on:scroll=move |_| scrolled(menus, measure)>
                 <div class="list-spacer" role="rowgroup" style=height>
                     <For
                         each=move || visible.get()
                         key=|row| *row
                         children=move |(index, id)| view! {
-                            <Row index id outgoing folders touched=loading.touched />
+                            <Row index id outgoing places touched=loading.touched />
                         }
                     />
                 </div>
@@ -2030,6 +2239,7 @@ mod tests {
             message_count: 0,
             unread_count: 0,
             synced: true,
+            in_all_unread: false,
         }
     }
 
@@ -2083,9 +2293,15 @@ mod tests {
     #[test]
     fn an_account_without_folders_is_not_told_to_pick_one() {
         let title = |has_folders| {
-            empty_hint(None, false, &MessageFilter::default(), has_folders)
-                .unwrap()
-                .1
+            empty_hint(
+                None,
+                false,
+                &MessageFilter::default(),
+                has_folders,
+                Default::default,
+            )
+            .unwrap()
+            .1
         };
         assert_eq!(title(true), "No mailbox open");
         assert_eq!(title(false), "No folders yet");
@@ -2093,27 +2309,30 @@ mod tests {
 
     #[test]
     fn an_empty_list_says_when_the_filter_hid_every_message() {
+        let hint = |source: Option<&ListSource>, empty, filter: &MessageFilter| {
+            empty_hint(source, empty, filter, true, || {
+                ("All read".to_owned(), "No unread mail in Work.".to_owned())
+            })
+        };
         let open = ListSource::Mailbox(crate::state::OpenMailbox::of(&mailbox(None)));
         let only_flagged = Mark::Flagged.toggled(MessageFilter::default());
-        let (_, title, text, filtered) =
-            empty_hint(Some(&open), true, &only_flagged, true).unwrap();
+        let (_, title, text, filtered) = hint(Some(&open), true, &only_flagged).unwrap();
         assert_eq!(title, "No matching messages");
         assert_eq!(
             text,
             "No messages in this folder match the filter (flagged)."
         );
         assert!(filtered);
-        let (_, title, _, filtered) =
-            empty_hint(Some(&open), true, &MessageFilter::default(), true).unwrap();
+        let (_, title, _, filtered) = hint(Some(&open), true, &MessageFilter::default()).unwrap();
         assert_eq!(title, "No messages");
         assert!(!filtered);
-        assert!(empty_hint(Some(&open), false, &only_flagged, true).is_none());
+        assert!(hint(Some(&open), false, &only_flagged).is_none());
         // The quick filter's text, alone and with a mark.
         let text_only = MessageFilter {
             text: " mara ".to_owned(),
             ..MessageFilter::default()
         };
-        let (_, title, text, filtered) = empty_hint(Some(&open), true, &text_only, true).unwrap();
+        let (_, title, text, filtered) = hint(Some(&open), true, &text_only).unwrap();
         assert_eq!(title, "No matching messages");
         assert_eq!(text, "No messages in this folder match “mara”.");
         assert!(filtered);
@@ -2121,11 +2340,21 @@ mod tests {
             flagged: true,
             ..text_only
         };
-        let (_, _, text, _) = empty_hint(Some(&open), true, &flagged_text, true).unwrap();
+        let (_, _, text, _) = hint(Some(&open), true, &flagged_text).unwrap();
         assert_eq!(
             text,
             "No messages in this folder match “mara” and the filter (flagged)."
         );
+        // All unread: that everything is read is good news; its filter for the unread rests.
+        let all_unread = ListSource::AllUnread(0);
+        let unread = Mark::Unread.toggled(MessageFilter::default());
+        let filter = filter_of(Some(&all_unread), unread);
+        let (_, title, text, filtered) = hint(Some(&all_unread), true, &filter).unwrap();
+        assert_eq!((title.as_str(), filtered), ("All read", false));
+        assert_eq!(text, "No unread mail in Work.");
+        let (_, title, text, _) = hint(Some(&all_unread), true, &only_flagged).unwrap();
+        assert_eq!(title, "No matching messages");
+        assert_eq!(text, "No unread messages match the filter (flagged).");
     }
 
     #[test]
@@ -2178,6 +2407,7 @@ mod tests {
             message_count: 0,
             unread_count: 0,
             synced: true,
+            in_all_unread: false,
         };
         let mailboxes = HashMap::from([(
             "work".to_owned(),
@@ -2200,12 +2430,31 @@ mod tests {
                 server: false,
             })
         };
-        assert!(shows_folders(Some(&search(SearchScope::Everywhere))));
-        assert!(shows_folders(Some(&search(SearchScope::Account(
-            "work".to_owned()
-        )))));
-        assert!(!shows_folders(Some(&search(SearchScope::Mailbox(1)))));
-        assert!(!shows_folders(None));
+        let account = SearchScope::Account("work".to_owned());
+        assert_eq!(
+            Places::of(Some(&search(SearchScope::Everywhere))),
+            Places::Folder
+        );
+        assert_eq!(Places::of(Some(&search(account))), Places::Folder);
+        assert_eq!(
+            Places::of(Some(&search(SearchScope::Mailbox(1)))),
+            Places::None
+        );
+        assert_eq!(Places::of(None), Places::None);
+
+        // All unread names the account and the path too.
+        let places = Places::of(Some(&ListSource::AllUnread(0)));
+        let mut hit = summary(&[]);
+        hit.mailbox = Some(2);
+        let mut row = MessageRow::new(&hit, String::new(), false);
+        name_place(&mut row, &hit, places, &mailboxes);
+        assert_eq!(row.account.as_deref(), Some("work"));
+        let (name, path) = row.folder.unwrap();
+        assert_eq!(
+            place_title(row.account.as_deref(), &path),
+            "work · Archive / 2026"
+        );
+        assert_eq!((name.as_str(), place_title(None, &path)), ("2026", path));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // Flow 7: accessibility smoke test with axe-core on the main views, in both themes.
 import AxeBuilder from '@axe-core/playwright';
 import { test, expect } from '../support/fixtures.js';
-import { openMessage, waitForInbox } from '../support/ui.js';
+import { openMessage, sidebar, waitForInbox } from '../support/ui.js';
 
 /** Serious and critical violations, as `rule: target` lines. */
 async function violations(page) {
@@ -42,7 +42,13 @@ test('axe: inbox, reader, settings, contacts, calendar, compose', async ({ app }
   await page.keyboard.press('Meta+,');
   await expect(page.getByRole('region', { name: 'Settings' })).toBeVisible();
   await check(page, 'settings');
+  await page.getByRole('checkbox', { name: 'All unread' }).check();
+  await expect(page.getByRole('checkbox', { name: 'Work', exact: true })).toBeVisible();
+  await check(page, 'settings of All unread');
   await page.getByRole('button', { name: 'Close settings' }).click();
+  await sidebar(page).getByRole('button', { name: /^All unread/ }).click();
+  await expect(page.getByRole('columnheader', { name: 'Account', exact: true })).toBeVisible();
+  await check(page, 'all unread');
   await page.keyboard.press('Meta+3');
   await expect(page.getByRole('region', { name: 'Contacts' })).toBeVisible();
   await check(page, 'contacts');

@@ -3,7 +3,7 @@
 //! drag on Windows and macOS, so a drop never reached the page. Files dropped from elsewhere
 //! are refused in every window instead of opening them.
 
-use crate::state::Ui;
+use crate::state::{NoticeKind, Ui};
 use crate::triage::{self, Triage};
 use leptos::prelude::*;
 use std::cell::RefCell;
@@ -17,11 +17,11 @@ const MESSAGES_TYPE: &str = "application/x-hermod-messages";
 /// so moving over a folder's label is no leaving of the folder).
 const DRAGGING_CLASS: &str = "dragging-messages";
 
-/// The messages being dragged, and the account of the folder they come from (none for a search
-/// beyond one account: the move checks each message).
+/// The messages being dragged, and where they come from (nothing of search hits: the move
+/// checks each message).
 struct Dragged {
     ids: Vec<i64>,
-    account: Option<String>,
+    from: triage::Place,
 }
 
 thread_local! {
@@ -84,7 +84,8 @@ fn carries_files(event: &DragEvent) -> bool {
 }
 
 /// Starts dragging the message `id` (titled `subject`), with the rest of the selection if it is
-/// selected.
+/// selected. Messages of several accounts (in All unread) cannot be dragged: no folder takes
+/// them all.
 pub(crate) fn start(ui: Ui, id: i64, subject: String, event: &DragEvent) {
     let ids = ui.selection().with_untracked(|selection| {
         if selection.contains(id) {
@@ -94,6 +95,12 @@ pub(crate) fn start(ui: Ui, id: i64, subject: String, event: &DragEvent) {
             vec![id]
         }
     });
+    let from = untrack(|| triage::place_of(ui, &ids));
+    if from.mixed {
+        event.prevent_default();
+        ui.notify(NoticeKind::Info, format!("{}.", triage::MIXED_ACCOUNTS));
+        return;
+    }
     let label = drag_label(ids.len(), &subject);
     if let Some(transfer) = event.data_transfer() {
         let joined = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
@@ -104,10 +111,7 @@ pub(crate) fn start(ui: Ui, id: i64, subject: String, event: &DragEvent) {
         set_badge(&transfer, &label, event);
     }
     DRAGGED.with(|dragged| {
-        *dragged.borrow_mut() = Some(Dragged {
-            ids,
-            account: triage::open_account(ui),
-        });
+        *dragged.borrow_mut() = Some(Dragged { ids, from });
     });
     set_page_class(true);
 }
@@ -170,18 +174,22 @@ fn end(target: DropTarget) -> Option<Vec<i64>> {
     dragged.map(|dragged| dragged.ids)
 }
 
-/// Messages dragged over the folder `mailbox` of `account` (`here`: the folder they are in):
-/// takes the drop if they can move there, else the pointer says they cannot.
-pub(crate) fn over(event: &DragEvent, target: DropTarget, mailbox: i64, account: &str, here: bool) {
-    let movable = !here
-        && !carries_files(event)
+/// Whether messages from `from` can move to the folder `name` of `account`: not from there,
+/// nor from another account.
+fn can_take(from: &triage::Place, account: &str, name: &str) -> bool {
+    from.account.as_deref().is_none_or(|from| from == account)
+        && from.mailbox.as_deref() != Some(name)
+}
+
+/// Messages dragged over the folder `mailbox` (`name` of `account`): takes the drop if they can
+/// move there, else the pointer says they cannot.
+pub(crate) fn over(event: &DragEvent, target: DropTarget, mailbox: i64, account: &str, name: &str) {
+    let movable = !carries_files(event)
         && DRAGGED.with(|dragged| {
-            dragged.borrow().as_ref().is_some_and(|dragged| {
-                dragged
-                    .account
-                    .as_deref()
-                    .is_none_or(|from| from == account)
-            })
+            dragged
+                .borrow()
+                .as_ref()
+                .is_some_and(|dragged| can_take(&dragged.from, account, name))
         });
     if !movable {
         // Another account's folder, the folder itself, or no messages: not a drop target.
@@ -216,7 +224,25 @@ pub(crate) fn drop_on(ui: Ui, event: &DragEvent, target: DropTarget, mailbox: i6
 
 #[cfg(test)]
 mod tests {
-    use super::drag_label;
+    use super::{can_take, drag_label};
+    use crate::triage::Place;
+
+    #[test]
+    fn a_folder_takes_mail_of_its_account_from_other_folders() {
+        let from = |account: Option<&str>, mailbox: Option<&str>| Place {
+            account: account.map(str::to_owned),
+            mailbox: mailbox.map(str::to_owned),
+            mixed: false,
+        };
+        let inbox = from(Some("work"), Some("INBOX"));
+        assert!(can_take(&inbox, "work", "Archive"));
+        assert!(!can_take(&inbox, "work", "INBOX"));
+        assert!(!can_take(&inbox, "club", "INBOX"));
+        // Of several folders of one account (All unread), or a search.
+        assert!(can_take(&from(Some("work"), None), "work", "INBOX"));
+        assert!(!can_take(&from(Some("work"), None), "club", "INBOX"));
+        assert!(can_take(&Place::default(), "club", "INBOX"));
+    }
 
     #[test]
     fn a_drag_names_one_message_and_counts_several() {

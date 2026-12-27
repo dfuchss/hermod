@@ -6,6 +6,8 @@
   - IMAP IDLE on the INBOX, QRESYNC and CONDSTORE where the server has them; POP3 mail is downloaded into local folders, with leave-on-server options.
   - Archive, Junk, flag, move, delete, multi-select and bulk actions, with Undo for a few seconds before a change reaches the server.
   - [A classic message list](Usage#reading-mail): unread, flag, From (To in Sent and Drafts), subject, attachment, answered and date columns; sort by sender, subject or date, filter to unread, flagged or with attachments.
+  - [All unread](Usage#all-unread), if you switch it on: the unread mail of all accounts in one list, with the account and folder of each message.
+  - Hermod [opens with the view it was closed with](Usage#where-hermod-opens), with the same message selected.
   - Folders: create, rename and delete (with the folders inside), also offline; drag messages onto a folder.
   - [Mail rules](Usage#mail-rules): conditions on sender, recipients, subject, headers, size or attachments; actions move, copy, mark read, flag, delete or junk. They sort new INBOX mail before it is announced, and run on a folder on demand.
   - [Download options and storage](Usage#download-options-and-storage): per account and folder, sync on or off, headers only, full bodies only for recent or small mail, the body when you open it, a search on the server, and Free space.

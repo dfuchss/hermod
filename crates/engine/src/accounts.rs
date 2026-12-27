@@ -60,6 +60,7 @@ impl<C: Connector> Engine<C> {
             .with_dav_accounts(config.dav)?
             .with_identities(config.identities)
             .with_signatures(config.signatures)
+            .with_smart_inbox(config.smart_inbox)
             .with_rules(config.rules)
             .with_downloads(config.downloads)
             .keeping_config_file(config_file, preferences))
@@ -89,6 +90,10 @@ impl<C: Connector> Engine<C> {
         // Identities of removed accounts went with `remove_account`; the others stay in the
         // file, also those that are not used (hand-edited or of an account not configured).
         let identities = user.identities;
+        let mut smart_inbox = user.smart_inbox;
+        smart_inbox
+            .leave_out
+            .retain(|left_out| accounts.iter().any(|it| it.id.as_str() == left_out));
         Config {
             accounts,
             dav: self
@@ -103,6 +108,7 @@ impl<C: Connector> Engine<C> {
             compose: preferences.compose,
             discovery: preferences.discovery,
             contacts: preferences.contacts,
+            smart_inbox,
             signatures: user.signatures,
             identities,
             rules: self.rules.snapshot(),
@@ -467,6 +473,7 @@ impl<C: Connector> Engine<C> {
         // Its identities go with it: an account added later under the same id must not send
         // from them.
         self.forget_identities(id);
+        self.forget_smart_inbox(id);
         self.forget_rules_of(id);
         self.downloads.forget(id);
         let result = self.delete_account_data(id, &progress).await;
