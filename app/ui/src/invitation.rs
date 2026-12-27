@@ -4,7 +4,8 @@
 //! Hermod can't verify changes a stored event only after a deliberate override.
 
 use crate::api;
-use crate::calendar_time::{Placed, event_time_label, safe_color, time_label};
+use crate::calendar_color::color_style;
+use crate::calendar_time::{Placed, event_time_label, time_label};
 use crate::format;
 use crate::icon::Icon;
 use crate::state::{NoticeKind, Ui};
@@ -164,8 +165,7 @@ fn Conflicts(invitation: Invitation) -> impl IntoView {
                             let placed = Placed::new(item, offset);
                             let day = placed.start.div_euclid(crate::calendar_time::DAY);
                             let time = time_label(&placed, day);
-                            let style = safe_color(placed.item.color.as_deref())
-                                .map(|color| format!("--calendar-color: {color}"));
+                            let style = color_style(placed.item.color.as_deref());
                             view! {
                                 <li style=style>
                                     <span class="calendar-dot" aria-hidden="true" />

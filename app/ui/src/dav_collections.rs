@@ -19,6 +19,7 @@
 //! panel stay. The list loads again after each change and whenever a sync of an account has
 //! found its collections anew (`Ui::dav_accounts_revision`).
 
+use crate::calendar_color::color_style;
 use crate::calendar_time::safe_color;
 use crate::dialog::Modal;
 use crate::icon::Icon;
@@ -260,7 +261,7 @@ fn CollectionRow(
     editing: Editing,
 ) -> impl IntoView {
     let dot = calendar.then(|| {
-        let style = safe_color(color.as_deref()).map(|color| format!("--calendar-color: {color}"));
+        let style = color_style(color.as_deref());
         view! { <span class="calendar-dot" style=style aria-hidden="true" /> }
     });
     let label = format!("Settings of {name}");

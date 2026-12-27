@@ -12,15 +12,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **Clear spam** in the context menu of the Junk (or Spam) folder moves all its mail to Trash, with Undo
 - **Add account** tests the login to the incoming and the sending server before anything is saved; if one fails, the form stays open and names the server, and **Add without checking** adds the account anyway
 - The welcome page can start the intro tour again
+- The week view points to events above and below the visible hours, and marks the hour that is skipped or repeated when the clocks change
 
 ### Changed
 
 - New message and compose windows open on the monitor you are working on, over the current window, instead of on the primary screen
 - The intro leads with **Add account**, and the welcome page mentions POP3 and says correctly where passwords go and when remote images load
 - The hours of the week view and event reminders follow the regional format (12- or 24-hour clock)
-- The week view stays where you scrolled to when the calendar reloads
 - Switching a repeating event between **This event** and **All events** asks before it discards your changes
 - Another accounts file (`HERMOD_CONFIG`, `--config`) has its own passwords, so a test setup no longer overwrites or uses your real ones; enter them once more there
+- An event over several days is one bar over all of them in the week and the month, with its start and end time; the list says which day of the event it is
+- The week view opens at the first event of the week if that is before 07:00, and always with the current time in view; it keeps its place when calendars sync or you go to another week
+- Many events at the same time stay readable: the week shows as many side by side as fit and the rest behind "+N"; many all-day events and calendars fold up the same way
 
 ### Fixed
 
@@ -47,6 +50,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Escape in an input method (Japanese or Chinese, for example) no longer closes the compose window or clears a search
 - Space opens events in the calendar's list and week views, as Enter does
 - Closing the event editor or the settings while something was loading could stop the app from responding
+- The week view's day names and all-day events line up with the days where a scroll bar takes space
+- Short events and events in narrow windows always show their title; the time follows where there is room
+- The keyboard focus stays on the same event when the calendar syncs
+- Calendar colours that match the background (white, pale yellow, black, navy) are visible in the light and the dark theme, and cancelled events are readable
+- Events without a title say so everywhere, and titles written from right to left are cut at the right end
 
 ## [0.1.3] - 2026-12-22
 

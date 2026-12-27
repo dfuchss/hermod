@@ -1832,7 +1832,39 @@ button.status-badge:hover:not(:disabled), button.status-badge:active:not(:disabl
    the theme's colours, the calendar colour only marks bars, dots and tinted backgrounds. */
 .calendar-dot {
   width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0;
-  background: var(--calendar-color, var(--steel));
+  background: var(--calendar-bar);
+}
+/* A calendar may have any colour, also one that cannot be seen on the theme's surfaces: the
+   script adds a variant for each theme that stands out there (calendar_color.rs). Bars, dots
+   and event fills are made of --calendar-bar. The fills are opaque, so their text has the same
+   contrast on every day. */
+.calendar-dot, .agenda-item, .week-event, .week-chip, .month-chip {
+  --calendar-bar: var(--calendar-on-light, var(--calendar-color, var(--unread)));
+  --event-fill: color-mix(in srgb, var(--calendar-bar) 20%, var(--surface-reader));
+  --event-fill-hover: color-mix(in srgb, var(--calendar-bar) 30%, var(--surface-reader));
+  --event-text: var(--text);
+  --event-time: color-mix(in srgb, var(--text-secondary), var(--text) 45%);
+}
+@media (prefers-color-scheme: dark) {
+  .calendar-dot, .agenda-item, .week-event, .week-chip, .month-chip {
+    --calendar-bar: var(--calendar-on-dark, var(--calendar-color, var(--unread)));
+  }
+}
+/* Tentative: a dashed bar (painted, as a dashed border breaks up at the rounded corners). */
+.week-event.tentative, .week-chip.tentative, .month-chip.tentative {
+  border-left-color: transparent; background-origin: border-box; background-repeat: no-repeat; background-size: 3px 100%;
+  background-image: repeating-linear-gradient(180deg, var(--calendar-bar) 0 4px, transparent 4px 7px);
+}
+.event-bar.tentative.before { background-image: none; }
+/* Cancelled: an outline without a fill, the text struck through. */
+.week-event.cancelled, .week-chip.cancelled, .month-chip.cancelled {
+  --event-fill: var(--surface-reader);
+  --event-fill-hover: color-mix(in srgb, var(--calendar-bar) 10%, var(--surface-reader));
+  --event-text: var(--text-tertiary); --event-time: var(--text-tertiary);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--calendar-bar) 40%, var(--surface-reader));
+}
+.cancelled :is(.week-event-title, .week-event-time, .chip-title, .month-chip-time, .bar-end) {
+  text-decoration: line-through;
 }
 
 .agenda {
@@ -1849,6 +1881,10 @@ button.status-badge:hover:not(:disabled), button.status-badge:active:not(:disabl
   font-size: var(--text-lg); font-weight: var(--weight-semibold); letter-spacing: -.01em; margin-left: var(--space-1);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
 }
+/* A narrow window: the title is written shorter, "New event" is its icon. */
+.agenda-toolbar.narrow { gap: var(--space-1); padding: 0 var(--space-3); }
+.agenda-toolbar.narrow .agenda-title { font-size: var(--text-base); }
+.agenda-toolbar.narrow .segmented button { padding: 0 var(--space-2); }
 
 /* The calendars of the agenda: a titled strip under the toolbar, a chip per calendar. */
 .calendar-strip {
@@ -1859,13 +1895,27 @@ button.status-badge:hover:not(:disabled), button.status-badge:active:not(:disabl
   flex-shrink: 0; font-size: var(--text-xs); font-weight: var(--weight-semibold); letter-spacing: .04em;
   text-transform: uppercase; color: var(--text-tertiary);
 }
-.calendar-strip ul { list-style: none; margin: 0; padding: 0; min-width: 0; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); }
-.calendar-strip li {
+.calendar-strip ul {
+  position: relative; flex: 1; list-style: none; margin: 0; padding: 0; min-width: 0;
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2);
+}
+/* All of many calendars: they scroll rather than push the days away. */
+.calendar-strip ul.open { max-height: min(30vh, 160px); overflow-y: auto; }
+/* Behind "+N", but still measured. */
+.calendar-strip-item.left-out { position: absolute; left: 0; top: 0; visibility: hidden; }
+.calendar-strip-more button {
+  height: 23px; padding: 0 var(--space-2); border-radius: var(--radius-pill); box-shadow: none;
+  color: var(--text-secondary); font-size: var(--text-sm);
+}
+.calendar-strip-item {
   display: inline-flex; align-items: center; gap: var(--space-1-5); min-width: 0; max-width: 220px;
   padding: 2px var(--space-2) 2px var(--space-1-5); border: 1px solid var(--line); border-radius: 999px;
   background: var(--surface-raised); font-size: var(--text-sm); color: var(--text-secondary);
 }
 .agenda-body { flex: 1; min-height: 0; overflow-y: auto; }
+/* These take the focus only when the event that had it is gone. */
+.agenda-body:focus-visible { outline: none; }
+.week-column:focus-visible { outline-offset: -2px; }
 .agenda-body .empty-state svg { width: 36px; height: 36px; color: var(--text-tertiary); }
 
 /* List of days */
@@ -1880,17 +1930,19 @@ button.status-badge:hover:not(:disabled), button.status-badge:active:not(:disabl
 .agenda-day.today .agenda-day-name { color: var(--accent-text); }
 .agenda-items { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .agenda-item {
-  display: grid; grid-template-columns: 116px 4px minmax(0, 1fr) auto; align-items: center;
+  position: relative; display: grid; grid-template-columns: 116px 4px minmax(0, 1fr) auto; align-items: center;
   gap: var(--space-3); min-height: 48px; padding: 6px var(--space-3); border-radius: var(--radius-md);
   transition: background-color var(--duration-fast) var(--ease);
 }
 .agenda-item:hover, .agenda-item:focus-visible {
-  background: color-mix(in srgb, var(--calendar-color, var(--steel)), transparent 90%);
+  background: color-mix(in srgb, var(--calendar-bar), transparent 90%);
 }
-.agenda-time { color: var(--text-secondary); font-size: var(--text-sm); }
-.calendar-bar { align-self: stretch; border-radius: 2px; background: var(--calendar-color, var(--steel)); }
+.agenda-time { display: flex; flex-direction: column; color: var(--text-secondary); font-size: var(--text-sm); }
+.agenda-day-count { color: var(--text-tertiary); font-size: var(--text-xs); }
+.calendar-bar { align-self: stretch; border-radius: 2px; background: var(--calendar-bar); }
 .agenda-text { display: flex; flex-direction: column; min-width: 0; line-height: var(--leading-tight); gap: 3px; }
-.agenda-summary { font-size: var(--text-base); font-weight: var(--weight-medium); }
+/* As wide as its text: a title written from right to left stays at the left, cut at its end. */
+.agenda-summary { align-self: flex-start; max-width: 100%; font-size: var(--text-base); font-weight: var(--weight-medium); }
 .agenda-meta { display: flex; gap: var(--space-3); color: var(--text-tertiary); font-size: var(--text-sm); }
 .agenda-location { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .agenda-location svg { width: 12px; height: 12px; }
@@ -1899,16 +1951,20 @@ button.status-badge:hover:not(:disabled), button.status-badge:active:not(:disabl
   color: var(--text-tertiary); font-size: var(--text-xs); font-weight: var(--weight-medium);
 }
 .agenda-item.tentative .calendar-bar {
-  background: repeating-linear-gradient(180deg, var(--calendar-color, var(--steel)) 0 4px, transparent 4px 7px);
+  background: repeating-linear-gradient(180deg, var(--calendar-bar) 0 4px, transparent 4px 7px);
 }
 .agenda-item.cancelled .agenda-summary { text-decoration: line-through; color: var(--text-tertiary); }
-.agenda-item.cancelled .calendar-bar { opacity: .4; }
+.agenda-item.cancelled .calendar-bar { background: none; box-shadow: inset 0 0 0 1px var(--calendar-bar); }
 
-/* Week grid */
+/* Week grid. A scroll bar beside the grid takes width from its days: the script measures it
+   (--scroll-bar-w, none where scroll bars lie over the content) and the rows above keep as
+   much free, so all columns line up. */
 .agenda-body.week { display: flex; flex-direction: column; overflow: hidden; }
-.week-head, .week-all-day, .week-grid {
-  display: grid; grid-template-columns: 56px repeat(7, minmax(0, 1fr));
+.agenda-body.week { --gutter-w: 56px; }
+.week-head, .week-grid, .week-edge {
+  display: grid; grid-template-columns: var(--gutter-w) repeat(7, minmax(0, 1fr));
 }
+.week-head, .week-all-day, .week-edge { padding-right: var(--scroll-bar-w, 0px); }
 .week-head { flex-shrink: 0; border-bottom: 1px solid var(--line); }
 .week-day-head {
   display: flex; flex-direction: column; align-items: center; padding: var(--space-2) 0;
@@ -1921,14 +1977,70 @@ button.status-badge:hover:not(:disabled), button.status-badge:active:not(:disabl
   min-width: 30px; text-align: center;
 }
 .week-gutter { font-size: var(--text-xs); padding: var(--space-1); text-align: right; }
-.week-all-day { flex-shrink: 0; border-bottom: 1px solid var(--line); min-height: 28px; }
-.week-all-day-cell { display: flex; flex-direction: column; gap: 2px; padding: 3px; border-left: 1px solid var(--line-subtle); min-width: 0; }
-.week-chip {
-  padding: 1px 6px; border-radius: var(--radius-sm); font-size: var(--text-xs); font-weight: var(--weight-medium);
-  background: color-mix(in srgb, var(--calendar-color, var(--steel)), transparent 78%);
-  border-left: 3px solid var(--calendar-color, var(--steel)); display: flex; min-width: 0; cursor: pointer;
+.week-all-day {
+  flex-shrink: 0; display: grid; grid-template-columns: var(--gutter-w) minmax(0, 1fr);
+  border-bottom: 1px solid var(--line);
 }
-.week-chip:hover, .week-chip:focus-visible { background: color-mix(in srgb, var(--calendar-color, var(--steel)), transparent 62%); }
+/* Expanded it scrolls itself; its own scroll bar then stands where the grid's does. */
+.week-all-day.expanded { max-height: 45%; overflow-y: scroll; padding-right: 0; }
+.week-gutter button.week-all-day-toggle {
+  position: sticky; top: 3px; height: 18px; padding: 0; gap: 0; margin-left: auto; border: 0; background: none; box-shadow: none;
+  color: var(--text-secondary); font-size: var(--text-xs); font-weight: var(--weight-regular);
+}
+.week-gutter button.week-all-day-toggle svg { width: var(--icon-xs); height: var(--icon-xs); }
+.week-bars, .month-week { position: relative; }
+.week-bars { --bars-top: 4px; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.week-all-day-cell {
+  display: flex; flex-direction: column; justify-content: flex-end; padding: 2px 3px;
+  border-left: 1px solid var(--line-subtle); min-width: 0;
+}
+
+/* Events as one line: the chips of a month's day, and the bars of events over several days (in
+   the month and above the week grid). */
+.week-chip, .month-chip {
+  position: relative; display: flex; align-items: center; gap: 2px; min-width: 0; height: var(--month-chip-h, 18px); flex-shrink: 0;
+  padding: 0 6px; overflow: hidden; cursor: pointer;
+  border-radius: var(--radius-sm); border-left: 3px solid var(--calendar-bar); background-color: var(--event-fill);
+  color: var(--event-text); font-size: var(--text-xs); font-weight: var(--weight-medium); line-height: var(--leading-tight);
+}
+.week-chip:hover, .week-chip:focus-visible, .month-chip:hover, .month-chip:focus-visible { background-color: var(--event-fill-hover); }
+/* A bar is placed over its days: the script gives the first column, the number of days and
+   the line (--lane). */
+.event-bar {
+  --gap-left: 3px; --gap-right: 3px;
+  position: absolute; z-index: 1;
+  top: calc(var(--bars-top) + var(--lane) * (var(--month-chip-h, 18px) + 2px));
+  left: calc(var(--column) * 100% / 7 + var(--gap-left));
+  width: calc(var(--days) * 100% / 7 - var(--gap-left) - var(--gap-right));
+}
+/* It goes on beyond this week: a flat edge at the border, with a small arrow. */
+.event-bar.before { --gap-left: 0px; border-left: 0; padding-left: 2px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.event-bar.after { --gap-right: 0px; padding-right: 2px; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.bar-mark { flex-shrink: 0; display: inline-flex; color: var(--calendar-bar); }
+.bar-mark svg { width: 11px; height: 11px; stroke-width: 3; }
+/* One line each, of which the end wraps out of sight when it does not fit: the end time of a
+   bar goes first, then the start time, the title stays. */
+.bar-text, .chip-text { display: flex; flex-wrap: wrap; height: 1.25em; overflow: hidden; min-width: 0; }
+.bar-text { flex: 1; column-gap: var(--space-2); }
+/* As wide as there is room: a short title must not leave its time without any. */
+.chip-text { flex: 1 1 auto; max-width: 100%; }
+.bar-end { margin-left: auto; color: var(--event-time); }
+/* The title comes first and the time is moved before it, so it is the time that wraps. */
+.chip-text { flex-direction: row-reverse; justify-content: flex-end; column-gap: var(--space-1-5); }
+.chip-title { flex: 1 1 56px; text-align: left; }
+.month-chip-time { flex-shrink: 0; color: var(--event-time); }
+/* "+N more": a button without the button look (these selectors outweigh the global button
+   rules, hover included). */
+.agenda-body button.month-more {
+  display: block; align-self: flex-start; max-width: 100%; height: var(--month-chip-h, 18px); flex-shrink: 0; padding: 0 6px;
+  border: 0; box-shadow: none; background-color: transparent; overflow: hidden;
+  color: var(--text-secondary); font-size: var(--text-xs); line-height: var(--month-chip-h, 18px);
+}
+.agenda-body button.month-more:hover:not(:disabled) {
+  background-color: transparent; color: var(--accent-text); text-decoration: underline;
+}
+
+.week-body { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 .week-scroll { flex: 1; min-height: 0; overflow-y: auto; }
 .week-grid { position: relative; height: calc(24 * var(--hour-h)); }
 .week-hours { position: relative; }
@@ -1945,32 +2057,68 @@ button.status-badge:hover:not(:disabled), button.status-badge:active:not(:disabl
   background-size: 100% var(--hour-h);
 }
 .week-column.today { background-color: color-mix(in srgb, var(--accent-soft), transparent 55%); }
-.week-now { position: absolute; left: 0; right: 0; height: 2px; background: var(--danger); z-index: 2; }
+/* The hour that is skipped, or happens twice, when the clocks change. */
+.week-clock-change {
+  position: absolute; left: 0; right: 0; pointer-events: none; display: flex; align-items: flex-end; padding: 2px 4px;
+  background: repeating-linear-gradient(135deg, var(--line-subtle) 0 4px, transparent 4px 8px);
+  color: var(--text-tertiary); font-size: var(--text-xs);
+}
+/* The now line lies over the events' fills but behind their text (which has the fill behind
+   it), so it never strikes a title through. */
+.week-now { position: absolute; left: 0; right: 0; height: 2px; background: var(--danger); z-index: 1; pointer-events: none; }
 .week-now::before {
   content: ""; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px;
   border-radius: 50%; background: var(--danger);
 }
+/* `clip` rather than `hidden`, which would keep the text from staying in view (`sticky`). */
 .week-event {
-  position: absolute; overflow: hidden; padding: 3px 6px; margin: 0 2px;
-  border-radius: var(--radius-sm); border-left: 3px solid var(--calendar-color, var(--steel));
-  background: color-mix(in srgb, var(--calendar-color, var(--steel)), var(--surface-reader) 80%);
-  display: flex; flex-direction: column; gap: 1px; line-height: var(--leading-tight);
-  font-size: var(--text-xs); box-shadow: var(--shadow-sm);
+  position: absolute; overflow: hidden; overflow: clip; min-width: 0; margin: 0 0 0 1px; padding: 3px 4px 3px 6px;
+  border-radius: var(--radius-sm); border-left: 3px solid var(--calendar-bar);
+  background-color: var(--event-fill); color: var(--event-text); box-shadow: var(--shadow-sm);
+  display: flex; flex-direction: column; line-height: var(--leading-tight); font-size: var(--text-xs);
 }
-.week-event { margin: 0 0 0 1px; min-width: 0; }
-.week-event:hover, .week-event:focus-visible { z-index: 3; box-shadow: var(--shadow-md, var(--shadow-sm)); }
-/* Short events: one line, "title time", so the text fits the minimum height. */
-.week-event.compact { flex-direction: row; align-items: center; gap: 6px; padding-top: 1px; padding-bottom: 1px; }
-.week-event.compact .week-event-title { flex-shrink: 1; min-width: 0; }
-.week-event.compact .week-event-time { flex-shrink: 0; order: -1; }
-/* Narrow lanes have no room for the time (it stays in the tooltip). */
-.week-event.narrow { padding-left: 3px; padding-right: 2px; }
-.week-event.narrow .week-event-time { display: none; }
-/* The title keeps its line in a short event (the time is clipped first). */
+.week-event:hover, .week-event:focus-visible {
+  --event-fill: var(--event-fill-hover); z-index: 3; box-shadow: var(--shadow-md);
+}
+.week-event.cancelled:is(:hover, :focus-visible) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--calendar-bar) 40%, var(--surface-reader)), var(--shadow-md);
+}
+/* The text of an event that starts further up (or the day before) stays at the upper edge. */
+.week-event-text {
+  position: sticky; top: 3px; z-index: 2; align-self: flex-start; display: flex; flex-direction: column; gap: 1px;
+  min-width: 0; max-width: 100%; background: var(--event-fill); border-radius: 2px;
+}
 .week-event-title { flex-shrink: 0; font-weight: var(--weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.week-event-time { color: var(--text-secondary); }
-.week-event.tentative, .week-chip.tentative { border-left-style: dashed; }
-.week-event.cancelled, .week-chip.cancelled { opacity: .55; text-decoration: line-through; }
+/* One line: what does not fit wraps out of sight, the end time before the start time. */
+.week-event-time {
+  display: flex; flex-wrap: wrap; column-gap: 3px; height: 1.25em; overflow: hidden; color: var(--event-time); white-space: nowrap;
+}
+.week-event-time::before { content: ""; width: 1px; height: 1.25em; margin-right: -4px; }
+/* Short events: one line, "title time"; the time only if the whole title leaves room. */
+.week-event.compact { justify-content: center; padding-top: 1px; padding-bottom: 1px; }
+.week-event.compact .week-event-text { flex-flow: row wrap; column-gap: 6px; height: 1.25em; overflow: hidden; }
+.week-event.compact .week-event-title { flex-shrink: 1; min-width: 0; max-width: 100%; }
+.week-event.compact .week-event-time { flex-wrap: nowrap; flex-shrink: 0; }
+/* A night's two parts are cut at midnight. */
+.week-event.before { border-top-left-radius: 0; border-top-right-radius: 0; }
+.week-event.after { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+/* "+N" for the events that have no lane of their own. */
+.week-column button.week-more {
+  position: absolute; margin: 0 0 0 1px; padding: 3px 0; height: auto; min-width: 0; align-items: flex-start; overflow: clip;
+  border: 1px dashed var(--line-strong); border-radius: var(--radius-sm); box-shadow: none; background: var(--surface-sunken);
+  color: var(--text-secondary); font-size: var(--text-xs); font-weight: var(--weight-semibold); line-height: var(--leading-tight);
+}
+.week-more span { position: sticky; top: 3px; z-index: 2; background: var(--surface-sunken); }
+.week-column button.week-more:hover:not(:disabled) { color: var(--text); border-color: var(--text-tertiary); }
+/* How many events lie beyond the visible part of a day, at its edges. */
+.week-edge { position: absolute; z-index: 4; top: 3px; left: 0; right: 0; pointer-events: none; }
+.week-edge.below { top: auto; bottom: 3px; }
+.week-edge > div { display: flex; justify-content: flex-end; padding-right: 3px; min-width: 0; }
+.week-edge button.week-edge-hint {
+  pointer-events: auto; height: 18px; padding: 0 6px 0 3px; gap: 1px; border-radius: var(--radius-pill);
+  color: var(--text-secondary); font-size: var(--text-xs);
+}
+.week-edge button.week-edge-hint svg { width: var(--icon-xs); height: var(--icon-xs); }
 
 /* Month grid: whole weeks, the month's own days in full colour, the neighbours dimmed */
 .agenda-body.month { display: flex; flex-direction: column; overflow-y: auto; }
@@ -1987,16 +2135,23 @@ button.status-badge:hover:not(:disabled), button.status-badge:active:not(:disabl
   padding: 3px; border-left: 1px solid var(--line-subtle); border-bottom: 1px solid var(--line-subtle);
   cursor: copy;
 }
-.month-week { min-height: 0; }
+/* Bars start below the day's number: its padding, height and gap. */
+.month-week { min-height: 0; --bars-top: 25px; }
+/* Holds the lines of the bars over a day free. */
+.month-lines { flex-shrink: 0; height: calc(var(--lines) * (var(--month-chip-h) + 2px) - 2px); }
+.month-lines[style="--lines: 0"] { display: none; }
 .month-day:nth-child(7n + 1) { border-left: 0; }
 .month-day.outside { background: color-mix(in srgb, var(--line-subtle), transparent 60%); }
 .month-day.outside button.month-day-number { color: var(--text-tertiary); }
-.month-day.outside .month-chip { opacity: .6; }
+.month-day.outside .month-chip:not(.event-bar) {
+  --event-fill: color-mix(in srgb, var(--calendar-bar) 9%, var(--surface-reader));
+  --event-text: var(--text-secondary); --event-time: var(--text-secondary);
+}
 .month-day.today { background-color: color-mix(in srgb, var(--accent-soft), transparent 55%); }
-/* The number and "+N more" are buttons without the button look (these selectors outweigh the
-   global button rules, hover included). */
-.month-day button.month-day-number, .month-day button.month-more {
-  height: auto; border: 0; box-shadow: none; background-color: transparent; justify-content: flex-start;
+/* The number is a button without the button look (these selectors outweigh the global button
+   rules, hover included). */
+.month-day button.month-day-number {
+  height: 20px; flex-shrink: 0; border: 0; box-shadow: none; background-color: transparent; justify-content: flex-start;
 }
 .month-day button.month-day-number {
   align-self: flex-start; min-width: 24px; padding: 0 var(--space-1); border-radius: var(--radius-pill);
@@ -2006,31 +2161,18 @@ button.status-badge:hover:not(:disabled), button.status-badge:active:not(:disabl
 .month-day.today button.month-day-number, .month-day.today button.month-day-number:hover:not(:disabled) {
   color: var(--text-on-accent); background-color: var(--accent);
 }
-.month-chip {
-  display: flex; gap: var(--space-1-5); min-width: 0; padding: 1px 6px; flex-shrink: 0; cursor: pointer;
-  border-radius: var(--radius-sm); border-left: 3px solid var(--calendar-color, var(--steel));
-  background: color-mix(in srgb, var(--calendar-color, var(--steel)), transparent 78%);
-  font-size: var(--text-xs); font-weight: var(--weight-medium); line-height: var(--leading-tight);
-}
-/* Every line of a cell has the same fixed height, so the script can count how many fit. */
-.month-chip, .month-day button.month-more {
-  box-sizing: border-box; height: var(--month-chip-h, 18px); align-items: center; overflow: hidden;
-}
-.month-chip-time { flex-shrink: 0; color: var(--text-secondary); }
-.month-chip.tentative { border-left-style: dashed; }
-.month-chip.cancelled { opacity: .55; text-decoration: line-through; }
-.month-day button.month-more {
-  align-self: flex-start; padding: 0 6px; color: var(--text-secondary); font-size: var(--text-xs);
-}
-.month-day button.month-more:hover:not(:disabled) {
-  background-color: transparent; color: var(--accent-text); text-decoration: underline;
-}
 /* Narrow windows: the chips keep their titles, the times go. */
 @media (max-width: 720px) {
-  .month-chip-time { display: none; }
+  .month-chip-time, .month-more-word { display: none; }
   .month-grid { grid-template-rows: repeat(var(--weeks, 5), minmax(80px, 1fr)); }
   .month-day-head { padding: var(--space-1); }
   .month-chip { padding: 0 3px; gap: 0; }
+}
+/* Low windows: what is above the days keeps to one line each. */
+@media (max-height: 640px) {
+  .week-day-head { flex-direction: row; justify-content: center; align-items: baseline; gap: var(--space-1-5); padding: var(--space-1) 0; }
+  .week-day-number { font-size: var(--text-base); }
+  .week-day-head.today .week-day-number { min-width: 26px; }
 }
 
 /* Agenda: events open in the editor, the grid creates them */
@@ -2038,6 +2180,15 @@ button.status-badge:hover:not(:disabled), button.status-badge:active:not(:disabl
 .week-column { cursor: copy; }
 .agenda > .conflicts, .contacts > .conflicts { padding: var(--space-3) var(--space-5) 0; display: flex; flex-direction: column; gap: var(--space-2); }
 .conflict.banner { margin: 0; }
+/* Several of them scroll, so the days keep their room. */
+.agenda > .conflicts { flex-shrink: 0; max-height: 30vh; overflow-y: auto; padding-bottom: var(--space-2); }
+.agenda > .conflicts > * { flex-shrink: 0; }
+@media (max-height: 640px) {
+  .agenda > .conflicts { max-height: 108px; padding: var(--space-2) var(--space-3); }
+  .agenda .conflict.banner { padding: var(--space-2) var(--space-3); }
+  .agenda .conflict .banner-text { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--space-3); }
+  .agenda .conflict .banner-actions { grid-area: 1 / 2 / span 2; flex-direction: column; flex-wrap: nowrap; margin: 0; align-self: center; }
+}
 
 /* Event editor */
 .dialog.event-dialog { width: min(var(--dialog-md), calc(100vw - var(--dialog-margin))); }

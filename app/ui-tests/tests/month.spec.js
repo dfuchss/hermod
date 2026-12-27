@@ -59,11 +59,17 @@ test('month: the grid, chips, today, dimmed neighbours', async ({ app }) => {
   await expect(standup).toHaveAttribute('style', /--calendar-color: #e9a23b/i);
   await expect(today.locator('.month-chip.cancelled')).toHaveCount(1);
 
-  // All-day events show the title only, and a multi-day one is on each of its days.
+  // All-day events show the title only, and one over several days is one bar over them.
   const birthday = days(page).nth(14).locator('.month-chip').filter({ hasText: "Hana's birthday" });
   await expect(birthday).toHaveCount(1);
   await expect(birthday.locator('.month-chip-time')).toHaveCount(0);
-  await expect(calendar(page).locator('.month-chip').filter({ hasText: 'Studio offsite' })).toHaveCount(2);
+  const offsite = calendar(page).locator('.month-chip').filter({ hasText: 'Studio offsite' });
+  await expect(offsite).toHaveCount(1);
+  await expect(offsite).toHaveClass(/event-bar/);
+  await expect(offsite).toHaveAttribute('style', /--days: 2/);
+  const bar = await offsite.boundingBox();
+  const last = await days(page).nth(18).boundingBox();
+  expect(bar.x + bar.width).toBeGreaterThan(last.x + last.width / 2);
   await shoot(page, 'calendar-month');
 });
 
@@ -179,6 +185,52 @@ test('month: the editor writes dates and times in the regional format, with a ca
   await expect(picker.getByRole('gridcell', { name: day('Tue', '15 June 2027') })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(field('Start date')).toHaveValue('15/06/2027');
+});
+
+test('week: an event over several days is one bar, the list counts its days', async ({ app }) => {
+  const page = app.main;
+  await openCalendar(page);
+  await page.keyboard.press('j');
+  await expect(title(page, range(15, 21))).toBeVisible();
+  const offsite = calendar(page).locator('.week-chip').filter({ hasText: 'Studio offsite' });
+  await expect(offsite).toHaveCount(1);
+  await expect(offsite).toHaveAttribute('style', /--days: 2/);
+  await expect(offsite).toHaveAccessibleName(/^Studio offsite Thu,? 18 March 2027 – Fri,? 19 March 2027, all day, ./);
+  await offsite.focus();
+  await page.keyboard.press('Space');
+  await expect(dialog(page).getByRole('textbox', { name: 'Title' })).toHaveValue('Studio offsite');
+  await page.keyboard.press('Escape');
+  await expect(dialog(page)).toHaveCount(0);
+
+  await page.keyboard.press('t');
+  await page.keyboard.press('l');
+  const rows = calendar(page).locator('.agenda-item').filter({ hasText: 'Studio offsite' });
+  await expect(rows.locator('.agenda-day-count')).toHaveText(['Day 1 of 2', 'Day 2 of 2']);
+});
+
+test('week: opens with now in view, keeps its place, points to events out of view', async ({ app }) => {
+  const page = app.main;
+  await page.setViewportSize({ width: 1000, height: 560 });
+  await openCalendar(page);
+  const scroller = calendar(page).locator('.week-scroll');
+  const top = () => scroller.evaluate((element) => element.scrollTop);
+  await expect(calendar(page).locator('.week-now')).toBeInViewport();
+  await expect(calendar(page).locator('.week-hour').nth(8)).toHaveText('09:00');
+
+  // The next week shows the same hours.
+  await scroller.evaluate((element) => { element.scrollTop = 600; });
+  const before = await top();
+  await page.keyboard.press('j');
+  await expect(title(page, range(15, 21))).toBeVisible();
+  expect(Math.abs((await top()) - before)).toBeLessThan(40);
+  await page.keyboard.press('k');
+  await expect(title(page, range(8, 14))).toBeVisible();
+
+  // The morning's stand-up is above: the hint scrolls to the nearest event and focuses it.
+  await scroller.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  const hint = calendar(page).getByRole('button', { name: /earlier events?, Mon,? 8 March 2027$/ });
+  await hint.click();
+  await expect(calendar(page).locator('.week-column').first().locator('.week-event:focus')).toBeInViewport();
 });
 
 test('month: keys move by month, M, W, L and T switch views', async ({ app }) => {
@@ -300,13 +352,18 @@ test('the week keeps its scroll position when the events load again', async ({ a
   const page = app.main;
   await openCalendar(page);
   const scrollTop = () => calendar(page).locator('.week-scroll').evaluate((element) => element.scrollTop);
-  // It opens at 07:00.
-  await expect.poll(scrollTop).toBe(7 * 44);
+  // It opens at 07:00, with room for the label.
+  await expect.poll(scrollTop).toBe(7 * 44 - 10);
   await calendar(page).locator('.week-scroll').evaluate((element) => { element.scrollTop = 100; });
   await page.keyboard.press('n');
   await dialog(page).getByRole('textbox', { name: 'Title' }).fill('Site walk');
   await dialog(page).getByRole('button', { name: 'Save' }).click();
   await expect(calendar(page).locator('.week-event').filter({ hasText: 'Site walk' })).toHaveCount(1);
+  await expect.poll(scrollTop).toBe(100);
+  // Also after a look at another view.
+  await page.keyboard.press('l');
+  await expect(calendar(page).locator('.agenda-list')).toBeVisible();
+  await page.keyboard.press('w');
   await expect.poll(scrollTop).toBe(100);
 });
 
