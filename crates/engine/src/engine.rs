@@ -431,8 +431,12 @@ impl<C: Connector> Engine<C> {
         Ok(())
     }
 
-    /// Stops every actor and waits until their connections are logged out.
+    /// Writes the open view if it waits for that, stops every actor and waits until their
+    /// connections are logged out.
     pub async fn shutdown(&self) {
+        // First, as logging out may take longer than the app waits. If it fails, the next start
+        // opens the view saved before.
+        let _ = self.flush_last_view().await;
         let actors: Vec<ActorHandle> = self.actors.lock().await.drain().map(|(_, a)| a).collect();
         for actor in actors {
             drop(actor.commands);

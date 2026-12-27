@@ -338,6 +338,46 @@ async fn the_last_view_is_there_at_the_next_start() {
     }
 }
 
+/// Changed right before Hermod is closed, the view is saved all the same, the newest one.
+#[tokio::test]
+async fn the_last_view_is_saved_by_closing() {
+    let setup = Setup::new().await;
+    let inbox = view(None);
+    let calendar = LastView {
+        screen: LastScreen::Calendar,
+        ..view(None)
+    };
+    let close = async {
+        tokio::task::yield_now().await;
+        setup.engine.shutdown().await;
+        let file = setup.directory.path().join("data").join("last-view.json");
+        std::fs::read_to_string(file).expect("written before the pause is over")
+    };
+    let (first, second, written) = tokio::join!(
+        setup.engine.save_last_view(inbox),
+        setup.engine.save_last_view(calendar.clone()),
+        close
+    );
+    first.expect("save");
+    second.expect("save");
+    assert!(written.contains("calendar"), "{written}");
+    assert_eq!(setup.engine.last_view().await, Some(calendar));
+}
+
+/// A view that could not be written waits for the next chance.
+#[tokio::test]
+async fn a_view_that_was_not_saved_is_saved_later() {
+    let setup = Setup::new().await;
+    let file = setup.directory.path().join("data").join("last-view.json");
+    std::fs::create_dir(&file).expect("something in the way");
+    let saved = setup.engine.save_last_view(view(None)).await;
+    assert!(saved.is_err(), "{saved:?}");
+    std::fs::remove_dir(&file).expect("out of the way");
+    setup.engine.shutdown().await;
+    assert!(file.is_file());
+    assert_eq!(setup.engine.last_view().await, Some(view(None)));
+}
+
 /// Deleted on the server, or its mailbox numbered anew (UIDVALIDITY): the view without it,
 /// never another message.
 #[tokio::test]

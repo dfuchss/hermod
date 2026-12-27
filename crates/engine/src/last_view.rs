@@ -14,9 +14,15 @@ use hermod_core::MessageId;
 use hermod_protocol::LastView;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 /// The file's name in the data directory.
 pub(crate) const LAST_VIEW_FILE: &str = "last-view.json";
+
+/// How long the view stays as it is before it is written: a walk through the list with the
+/// arrow keys is one write.
+const SAVE_PAUSE: Duration = Duration::from_millis(400);
 
 /// The file's contents.
 #[derive(Debug, Serialize, Deserialize)]
@@ -27,10 +33,18 @@ struct File {
     message_date: Option<i64>,
 }
 
-/// The file, and that one save follows the other.
+/// The view that is not written yet, and how many there were.
+#[derive(Debug, Default)]
+struct Waiting {
+    view: Option<LastView>,
+    count: u64,
+}
+
+/// The file, what waits to be written to it, and that one write follows the other.
 #[derive(Debug)]
 pub(crate) struct LastViewFile {
     path: PathBuf,
+    waiting: Mutex<Waiting>,
     saving: tokio::sync::Mutex<()>,
 }
 
@@ -38,8 +52,13 @@ impl LastViewFile {
     pub(crate) fn new(data_dir: &Path) -> Self {
         Self {
             path: data_dir.join(LAST_VIEW_FILE),
+            waiting: Mutex::default(),
             saving: tokio::sync::Mutex::default(),
         }
+    }
+
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -52,6 +71,8 @@ impl<C: Connector> Engine<C> {
     /// The view saved last; None without one (or with an unreadable file). Its message is left
     /// out if it is no longer stored.
     pub async fn last_view(&self) -> Option<LastView> {
+        // The main window can open again right after it was closed.
+        let _ = self.flush_last_view().await;
         let path = self.last_view.path.clone();
         let File {
             mut view,
@@ -68,9 +89,40 @@ impl<C: Connector> Engine<C> {
         Some(view)
     }
 
-    /// Keeps `view` for the next start. Nothing is written while the data directory moves.
-    pub async fn save_last_view(&self, mut view: LastView) -> Result<(), Error> {
+    /// Keeps `view` for the next start: written once no other followed for [`SAVE_PAUSE`], or
+    /// when the engine shuts down. Returns when it is written or another one took its place.
+    pub async fn save_last_view(&self, view: LastView) -> Result<(), Error> {
+        let mine = {
+            let mut waiting = self.last_view.waiting();
+            waiting.view = Some(view);
+            waiting.count += 1;
+            waiting.count
+        };
+        tokio::time::sleep(SAVE_PAUSE).await;
+        if self.last_view.waiting().count != mine {
+            return Ok(());
+        }
+        self.flush_last_view().await
+    }
+
+    /// Writes the view that waits, if one does. If that fails it goes on waiting, unless there
+    /// is a newer one. Nothing is written while the data directory moves.
+    pub(crate) async fn flush_last_view(&self) -> Result<(), Error> {
         let _saving = self.last_view.saving.lock().await;
+        if self.is_relocating() {
+            return Ok(());
+        }
+        let Some(view) = self.last_view.waiting().view.take() else {
+            return Ok(());
+        };
+        let written = self.write_last_view(view.clone()).await;
+        if written.is_err() {
+            self.last_view.waiting().view.get_or_insert(view);
+        }
+        written
+    }
+
+    async fn write_last_view(&self, mut view: LastView) -> Result<(), Error> {
         let message_date = match view.message {
             Some(message) => self.date_of(message).await,
             None => None,
