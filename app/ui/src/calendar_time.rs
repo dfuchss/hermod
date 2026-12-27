@@ -8,6 +8,7 @@ use hermod_protocol::{AgendaItem, AgendaQuery, EventTime};
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
+use std::collections::HashMap;
 
 pub(crate) const DAY: i64 = 86_400;
 
@@ -112,17 +113,6 @@ impl MonthGrid {
     }
 }
 
-/// How many of `count` events a month cell lists when it has room for `room`, and how many
-/// it leaves for "+N more": with more than fit, the last place says how many are left.
-pub(crate) fn chips_shown(count: usize, room: usize) -> (usize, usize) {
-    if count <= room {
-        (count, 0)
-    } else {
-        let shown = room.saturating_sub(1);
-        (shown, count - shown)
-    }
-}
-
 /// Padding above and below the lines of a month cell, in pixels (the CSS `padding: 3px`).
 const MONTH_CELL_PADDING: i32 = 6;
 /// The gap between the lines of a month cell, in pixels (the CSS `gap: 2px`).
@@ -145,6 +135,42 @@ pub(crate) struct Placed {
     pub item: AgendaItem,
     pub start: i64,
     pub end: i64,
+    /// What the clock shows at the end: `end`, but before `start` if the clock was put back
+    /// in between.
+    pub clock_end: i64,
+    /// Tells apart occurrences of one event that start at the same time (0 for the first).
+    pub twin: usize,
+}
+
+/// What an occurrence is recognized by when the events are loaded again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct EventKey {
+    event: i64,
+    start: i64,
+    floating: bool,
+    twin: usize,
+}
+
+impl std::fmt::Display for EventKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let clock = if self.floating { "f" } else { "z" };
+        write!(f, "{}-{}{clock}-{}", self.event, self.start, self.twin)
+    }
+}
+
+/// Places the items; every one gets a key of its own.
+pub(crate) fn place_all(items: Vec<AgendaItem>, offset_at: impl Fn(i64) -> i32) -> Vec<Placed> {
+    let mut seen: HashMap<EventKey, usize> = HashMap::new();
+    items
+        .into_iter()
+        .map(|item| {
+            let mut placed = Placed::new(item, &offset_at);
+            let count = seen.entry(placed.key()).or_default();
+            placed.twin = *count;
+            *count += 1;
+            placed
+        })
+        .collect()
 }
 
 impl Placed {
@@ -154,7 +180,51 @@ impl Placed {
             item,
             start,
             end: end.max(start),
+            clock_end: end,
+            twin: 0,
         }
+    }
+
+    pub(crate) fn key(&self) -> EventKey {
+        EventKey {
+            event: self.item.event,
+            start: self.item.start,
+            floating: self.item.floating,
+            twin: self.twin,
+        }
+    }
+
+    /// The title, or what stands for one that is missing or blank.
+    pub(crate) fn title(&self) -> String {
+        let title = self.item.summary.as_deref().map(str::trim);
+        title
+            .filter(|title| !title.is_empty())
+            .unwrap_or("(no title)")
+            .to_owned()
+    }
+
+    /// The local day it starts on.
+    pub(crate) fn first_day(&self) -> i64 {
+        self.start.div_euclid(DAY)
+    }
+
+    /// The last local day it takes place on: one ending at midnight does not touch the next.
+    pub(crate) fn last_day(&self) -> i64 {
+        (self.end - 1).max(self.start).div_euclid(DAY)
+    }
+
+    pub(crate) fn spans_days(&self) -> bool {
+        self.last_day() > self.first_day()
+    }
+
+    /// Whether it is written without times: all day, or from midnight to midnight.
+    pub(crate) fn whole_days(&self) -> bool {
+        self.item.all_day || (self.covers(self.first_day()) && self.covers(self.last_day()))
+    }
+
+    /// Whether it goes above the week grid rather than into it: all day, or 24 hours and more.
+    pub(crate) fn above_grid(&self) -> bool {
+        self.item.all_day || self.end - self.start >= DAY
     }
 
     /// Whether it takes place on the local `day` (one without duration on the day it starts).
@@ -190,13 +260,6 @@ pub(crate) fn by_day(items: &[Placed], first_day: i64, days: i64) -> Vec<(i64, V
         .collect()
 }
 
-/// The items on `day` in the order a month cell lists them: all-day ones first, then by start.
-pub(crate) fn day_items(items: &[Placed], day: i64) -> Vec<Placed> {
-    let mut on_day: Vec<Placed> = items.iter().filter(|item| item.on(day)).cloned().collect();
-    on_day.sort_by_key(|item| (chip_time(item, day).is_some(), item.start));
-    on_day
-}
-
 /// The shortest span (in minutes) a timed item takes up in the week grid; shorter items are
 /// drawn (and laid out) as if they lasted this long, so they stay readable and clickable.
 pub(crate) const MIN_RENDERED_MINUTES: i64 = 28;
@@ -215,19 +278,21 @@ pub(crate) struct Slot {
     pub(crate) span: usize,
 }
 
-/// The span an item is drawn with: at least [`MIN_RENDERED_MINUTES`] long.
-fn rendered((start, end): (i64, i64)) -> (i64, i64) {
+/// The span an item is drawn with: at least [`MIN_RENDERED_MINUTES`] long, and within the day
+/// (a short one just before midnight starts a little early).
+pub(crate) fn drawn((start, end): (i64, i64)) -> (i64, i64) {
+    let start = start.min(DAY / 60 - MIN_RENDERED_MINUTES);
     (start, end.max(start + MIN_RENDERED_MINUTES))
 }
 
 /// Whether two rendered spans share some time.
-fn overlaps(a: (i64, i64), b: (i64, i64)) -> bool {
+pub(crate) fn overlaps(a: (i64, i64), b: (i64, i64)) -> bool {
     a.0 < b.1 && b.0 < a.1
 }
 
 /// Groups of items that overlap, directly or through others (indexes into `spans`, which must
 /// be ordered by start).
-fn clusters(spans: &[(i64, i64)], order: &[usize]) -> Vec<Vec<usize>> {
+pub(crate) fn clusters(spans: &[(i64, i64)], order: &[usize]) -> Vec<Vec<usize>> {
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut group_end = i64::MIN;
     for &index in order {
@@ -277,7 +342,7 @@ fn place_cluster(group: &[usize], spans: &[(i64, i64)], slots: &mut [Slot]) {
 /// sit side by side: an item is only as narrow as its own overlap cluster needs, and grows
 /// over free lanes to its right. Short items count with their drawn length.
 pub(crate) fn layout(spans: &[(i64, i64)]) -> Vec<Slot> {
-    let drawn: Vec<(i64, i64)> = spans.iter().map(|&span| rendered(span)).collect();
+    let drawn: Vec<(i64, i64)> = spans.iter().map(|&span| drawn(span)).collect();
     let mut order: Vec<usize> = (0..drawn.len()).collect();
     order.sort_by_key(|&index| (drawn[index].0, std::cmp::Reverse(drawn[index].1)));
     let mut slots = vec![
@@ -321,21 +386,69 @@ pub(crate) fn day_label(day: i64, today: i64) -> (String, String) {
 /// The time of an item on `day`: `All day`, `09:00 – 10:00`, or for one continuing from or into
 /// another day `until 10:00`, `from 22:00`; `All day` too for one covering the whole day.
 pub(crate) fn time_label(placed: &Placed, day: i64) -> String {
+    let (start, end) = time_parts(placed, day);
+    end.map_or(start.clone(), |end| format!("{start} {end}"))
+}
+
+/// [`time_label`] in two parts, the second one (`– 10:00`) to leave out where space is short.
+pub(crate) fn time_parts(placed: &Placed, day: i64) -> (String, Option<String>) {
     if placed.item.all_day || placed.covers(day) {
-        return "All day".to_owned();
+        return ("All day".to_owned(), None);
     }
     let (day_start, day_end) = (day * DAY, (day + 1) * DAY);
     let starts = placed.start >= day_start;
     let ends = placed.end <= day_end;
     let start = dates::format(Style::TIME, placed.start);
-    let end = dates::format(Style::TIME, placed.end);
+    let end = dates::format(Style::TIME, placed.clock_end);
     match (starts, ends) {
-        (true, true) if placed.start == placed.end => start,
-        (true, true) => format!("{start} – {end}"),
-        (true, false) => format!("from {start}"),
+        (true, true) if placed.item.start == placed.item.end => (start, None),
+        (true, true) => (start, Some(format!("– {end}"))),
+        (true, false) => (format!("from {start}"), None),
         // Not starting on the day yet ending after it is `covers`, returned above.
-        (false, _) => format!("until {end}"),
+        (false, _) => (format!("until {end}"), None),
     }
+}
+
+/// `Day 2 of 3` for an item over several days.
+pub(crate) fn day_count(placed: &Placed, day: i64) -> Option<String> {
+    let (first, last) = (placed.first_day(), placed.last_day());
+    (last > first).then(|| format!("Day {} of {}", day - first + 1, last - first + 1))
+}
+
+/// When an item takes place, with its dates: `Mon 8 March 2027, 09:00 – Wed 10 March 2027,
+/// 17:00`, `Wed 10 March 2027, 09:00 – 10:00`, or `Mon 8 March – Wed 10 March 2027, all day`.
+pub(crate) fn whole_range(placed: &Placed) -> String {
+    let (first, last) = (placed.first_day(), placed.last_day());
+    let date = |day: i64| dates::format(Style::WEEKDAY_DATE, day * DAY);
+    if placed.whole_days() {
+        return if first == last {
+            format!("{}, all day", date(first))
+        } else {
+            format!("{} – {}, all day", date(first), date(last))
+        };
+    }
+    if first == last {
+        return format!("{}, {}", date(first), time_label(placed, first));
+    }
+    format!(
+        "{} – {}",
+        dates::format(Style::WEEKDAY_DATE_TIME, placed.start),
+        dates::format(Style::WEEKDAY_DATE_TIME, placed.clock_end)
+    )
+}
+
+/// How long an item really lasts, if the clocks change meanwhile and its times say otherwise.
+pub(crate) fn changed_length(placed: &Placed) -> Option<String> {
+    let real = placed.item.end - placed.item.start;
+    if placed.item.floating || real == placed.clock_end - placed.start {
+        return None;
+    }
+    let length = match (real / 3_600, real % 3_600 / 60) {
+        (0, minutes) => format!("{minutes} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    };
+    Some(format!("Lasts {length} (the clocks change)"))
 }
 
 /// The title of a range of days, e.g. `9–15 March 2027` or `30 March – 5 April 2027`.
@@ -347,15 +460,15 @@ pub(crate) fn range_label(first_day: i64, days: i64) -> String {
     )
 }
 
+/// [`range_label`] with short months, for narrow windows: `9–15 Mar 2027`.
+pub(crate) fn short_range_label(first_day: i64, days: i64) -> String {
+    let last = first_day + days - 1;
+    dates::range(Style::MEDIUM_DATE, first_day * DAY, last * DAY)
+}
+
 /// The title of a month grid, e.g. `March 2027`.
 pub(crate) fn month_label(anchor: i64) -> String {
     dates::format(Style::MONTH_YEAR, month_start(anchor, 0) * DAY)
-}
-
-/// The time of an item as a month chip shows it: nothing for all-day events, else the start.
-pub(crate) fn chip_time(placed: &Placed, day: i64) -> Option<String> {
-    let all_day = placed.item.all_day || placed.covers(day);
-    (!all_day).then(|| dates::format(Style::TIME, placed.start.max(day * DAY)))
 }
 
 /// When an invitation's event takes place, in the viewer's time: `Wed 10 March 2027, 10:00 –
@@ -572,63 +685,88 @@ mod tests {
             east,
         );
         assert!(trip.covers(WEDNESDAY + 1) && !trip.covers(WEDNESDAY));
-        assert_eq!(chip_time(&trip, WEDNESDAY + 1), None);
+        assert_eq!(
+            (trip.first_day(), trip.last_day()),
+            (WEDNESDAY, WEDNESDAY + 1)
+        );
         assert_eq!(time_label(&trip, WEDNESDAY + 1), "All day");
         assert_eq!(time_label(&trip, WEDNESDAY), "from 20:00");
         assert!(!trip.on(WEDNESDAY + 2));
     }
 
+    /// An item between hours counted from Wednesday's midnight, at the wall clock.
+    fn hours(start: i64, end: i64) -> Placed {
+        let at = |hour: i64| WEDNESDAY * DAY + hour * 3_600;
+        Placed::new(item(at(start), at(end), true, false), east)
+    }
+
     #[test]
-    fn a_day_lists_all_day_events_first() {
-        let timed = Placed::new(
-            item(
-                WEDNESDAY * DAY + 9 * 3_600,
-                WEDNESDAY * DAY + 10 * 3_600,
-                true,
-                false,
-            ),
-            east,
+    fn a_missing_or_blank_title_is_said() {
+        for summary in [None, Some(""), Some("  \t ")] {
+            let mut placed = hours(9, 10);
+            placed.item.summary = summary.map(str::to_owned);
+            assert_eq!(placed.title(), "(no title)");
+        }
+        assert_eq!(hours(9, 10).title(), "Event");
+    }
+
+    #[test]
+    fn from_24_hours_on_an_event_goes_above_the_grid() {
+        assert!(!hours(9, 32).above_grid());
+        assert!(hours(9, 33).above_grid() && hours(9, 34).above_grid());
+        // Midnight to midnight is written like an all-day event, 09:00 to 09:00 is not.
+        assert!(hours(0, 24).whole_days() && hours(0, 48).whole_days());
+        assert!(!hours(9, 33).whole_days() && !hours(0, 47).whole_days());
+    }
+
+    #[test]
+    fn ranges_name_their_dates() {
+        assert_eq!(
+            whole_range(&hours(9, 57)),
+            "Wed 10 March 2027, 09:00 – Fri 12 March 2027, 09:00"
         );
-        let holiday = Placed::new(
-            item(WEDNESDAY * DAY, (WEDNESDAY + 1) * DAY, true, true),
-            east,
+        assert_eq!(
+            whole_range(&hours(9, 10)),
+            "Wed 10 March 2027, 09:00 – 10:00"
         );
-        let other_day = Placed::new(
-            item(
-                (WEDNESDAY + 1) * DAY,
-                (WEDNESDAY + 1) * DAY + 3_600,
-                true,
-                false,
-            ),
-            east,
+        assert_eq!(
+            whole_range(&hours(22, 24)),
+            "Wed 10 March 2027, 22:00 – 00:00"
         );
-        let listed = day_items(&[timed.clone(), other_day, holiday.clone()], WEDNESDAY);
-        assert_eq!(listed, vec![holiday, timed]);
+        assert_eq!(whole_range(&hours(9, 9)), "Wed 10 March 2027, 09:00");
+        assert_eq!(
+            whole_range(&hours(0, 48)),
+            "Wed 10 March 2027 – Thu 11 March 2027, all day"
+        );
     }
 
     #[test]
-    fn a_crowded_day_leaves_a_place_for_the_rest() {
-        assert_eq!(chips_shown(0, 3), (0, 0));
-        assert_eq!(chips_shown(3, 3), (3, 0));
-        assert_eq!(chips_shown(4, 3), (2, 2));
-        assert_eq!(chips_shown(9, 3), (2, 7));
+    fn days_of_an_event_are_counted() {
+        let trip = hours(9, 57);
+        assert_eq!(
+            day_count(&trip, WEDNESDAY + 1).as_deref(),
+            Some("Day 2 of 3")
+        );
+        assert_eq!(
+            day_count(&hours(9, 48), WEDNESDAY).as_deref(),
+            Some("Day 1 of 2")
+        );
+        assert_eq!(day_count(&hours(9, 24), WEDNESDAY), None);
     }
 
     #[test]
-    fn a_cell_with_room_for_everything_has_no_more_line() {
-        assert_eq!(chips_shown(5, 5), (5, 0));
-        assert_eq!(chips_shown(2, 8), (2, 0));
+    fn occurrences_at_the_same_time_keep_separate_keys() {
+        let twice = vec![item(0, 60, false, false), item(0, 60, false, false)];
+        let placed = place_all(twice, east);
+        assert_ne!(placed[0].key(), placed[1].key());
+        assert_eq!(placed[0].key().to_string(), "1-0z-0");
     }
 
     #[test]
-    fn one_event_too_many_turns_the_last_place_into_more() {
-        assert_eq!(chips_shown(6, 5), (4, 2));
-    }
-
-    #[test]
-    fn a_cell_with_one_place_lists_only_the_count() {
-        assert_eq!(chips_shown(1, 1), (1, 0));
-        assert_eq!(chips_shown(2, 1), (0, 2));
+    fn a_short_event_before_midnight_stays_within_the_day() {
+        assert_eq!(drawn((1_425, 1_440)), (1_412, 1_440));
+        assert_eq!(drawn((600, 610)), (600, 628));
+        assert_eq!(drawn((600, 700)), (600, 700));
     }
 
     #[test]
@@ -639,37 +777,6 @@ mod tests {
         assert_eq!(chip_room(10, 20, 18, 3), 1);
         assert_eq!(chip_room(0, 0, 18, 3), 3);
         assert_eq!(chip_room(100, 20, 0, 3), 3);
-    }
-
-    #[test]
-    fn chips_show_the_start_but_not_for_all_day_events() {
-        let timed = Placed::new(
-            item(
-                WEDNESDAY * DAY + 9 * 3_600,
-                WEDNESDAY * DAY + 10 * 3_600,
-                true,
-                false,
-            ),
-            east,
-        );
-        assert_eq!(chip_time(&timed, WEDNESDAY).as_deref(), Some("09:00"));
-        let holiday = Placed::new(
-            item(WEDNESDAY * DAY, (WEDNESDAY + 1) * DAY, true, true),
-            east,
-        );
-        assert_eq!(chip_time(&holiday, WEDNESDAY), None);
-        let trip = Placed::new(
-            item(
-                WEDNESDAY * DAY + 20 * 3_600,
-                (WEDNESDAY + 2) * DAY + 9 * 3_600,
-                true,
-                false,
-            ),
-            east,
-        );
-        assert_eq!(chip_time(&trip, WEDNESDAY).as_deref(), Some("20:00"));
-        assert_eq!(chip_time(&trip, WEDNESDAY + 1), None, "all day in between");
-        assert_eq!(chip_time(&trip, WEDNESDAY + 2).as_deref(), Some("00:00"));
     }
 
     #[test]

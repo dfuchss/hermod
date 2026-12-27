@@ -38,8 +38,17 @@ pub(crate) struct Style {
     month: Option<Width>,
     year: bool,
     time: bool,
+    clock: Clock,
     calendar: Calendar,
     digits: Digits,
+}
+
+/// How exact a time is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Clock {
+    Minutes,
+    /// The hour alone.
+    Hour,
 }
 
 /// The digits a date is written in.
@@ -66,6 +75,7 @@ impl Style {
         month: None,
         year: false,
         time: false,
+        clock: Clock::Minutes,
         calendar: Calendar::Locale,
         digits: Digits::Locale,
     };
@@ -73,6 +83,11 @@ impl Style {
     pub(crate) const TIME: Self = Self {
         time: true,
         ..Self::NONE
+    };
+    /// `2 PM`; see [`hour`].
+    const HOUR: Self = Self {
+        clock: Clock::Hour,
+        ..Self::TIME
     };
     /// The day of the month, `8`.
     pub(crate) const DAY: Self = Self {
@@ -185,6 +200,18 @@ pub(crate) fn day_periods() -> (String, String) {
     backend::day_periods()
 }
 
+/// A full hour (local seconds) as short as it reads as a time: `09:00`, or `9 AM` with a
+/// 12-hour clock.
+pub(crate) fn hour(local: i64) -> String {
+    let twelve_hours = !day_periods().0.is_empty();
+    let style = if twelve_hours && cfg!(target_arch = "wasm32") {
+        Style::HOUR
+    } else {
+        Style::TIME
+    };
+    format(style, local)
+}
+
 /// The days `first` to `last` (local seconds) in `style`, as short as the locale writes them:
 /// `8–14 March 2027` rather than `8 March 2027 – 14 March 2027`.
 pub(crate) fn range(style: Style, first: i64, last: i64) -> String {
@@ -194,7 +221,7 @@ pub(crate) fn range(style: Style, first: i64, last: i64) -> String {
 /// The formatters of the web view's `Intl`.
 #[cfg(target_arch = "wasm32")]
 mod intl {
-    use super::{Calendar, DatePart, Digits, Style, Width};
+    use super::{Calendar, Clock, DatePart, Digits, Style, Width};
     use hermod_protocol::{HourCycle, RegionalFormat};
     use js_sys::Intl::{
         DateTimeFormat, DateTimeFormatOptions, DayFormat, MonthFormat, NumericFormat,
@@ -305,7 +332,9 @@ mod intl {
         }
         if style.time {
             options.set_hour(NumericFormat::Numeric);
-            options.set_minute(NumericFormat::TwoDigit);
+            if style.clock == Clock::Minutes {
+                options.set_minute(NumericFormat::TwoDigit);
+            }
         }
         options
     }
@@ -493,6 +522,11 @@ mod tests {
         ] {
             assert_eq!(format(style, AFTERNOON), text);
         }
+    }
+
+    #[test]
+    fn full_hours_read_as_times() {
+        assert_eq!(hour(AFTERNOON - 300), "14:00");
     }
 
     #[test]
