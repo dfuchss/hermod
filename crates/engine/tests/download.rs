@@ -561,8 +561,13 @@ async fn the_options_survive_a_restart_and_the_next_save() {
     let config_dir = tempfile::tempdir().expect("config dir");
     let config_file = config_dir.path().join("accounts.toml");
     let chosen = policy(BodyDownload::Headers, None, None);
+    let all_unread = hermod_protocol::SmartInbox {
+        all_unread: true,
+        ..Default::default()
+    };
     Config {
         accounts: vec![account()],
+        smart_inbox: all_unread.clone(),
         downloads: vec![chosen.clone()],
         ..Config::default()
     }
@@ -592,8 +597,10 @@ async fn the_options_survive_a_restart_and_the_next_save() {
         .await
         .expect("save settings");
     drop(engine);
+    let engine = start();
     assert_eq!(
-        start().download_options(&account_id()).expect("options"),
+        engine.download_options(&account_id()).expect("options"),
         chosen
     );
+    assert_eq!(engine.smart_inbox(), all_unread);
 }

@@ -1081,8 +1081,8 @@ fn no_mailbox_hint(has_folders: bool) -> (icondata::Icon, String, String, bool) 
 }
 
 /// The hint shown instead of rows (icon, title, text, and whether a filter hid every message):
-/// no mailbox (or, without `has_folders`, none to pick yet), an empty mailbox, nothing that passes the filter (its marks, the quick filter's
-/// text or both), no search results.
+/// no mailbox (or, without `has_folders`, none to pick yet), an empty mailbox, nothing that
+/// passes the filter (its marks, the quick filter's text or both), no search results.
 fn empty_hint(
     source: Option<&ListSource>,
     empty: bool,
