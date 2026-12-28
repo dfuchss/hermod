@@ -7,6 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-28
+
+### Fixed
+
+- macOS: the whole app is signed ad hoc, so macOS should no longer call the download damaged; the first start still needs a confirmation
+
+### Security
+
+- Linux: another program can no longer cut Hermod off from D-Bus, which stopped notifications for example, with a malformed message ([RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html))
+
 ## [0.2.0] - 2026-12-28
 
 ### Added
@@ -146,7 +156,8 @@ First release, a beta: Hermod is used every day by its author, but expect rough 
 - Release builds update themselves from GitHub Releases, checked against `SHA256SUMS`; the automatic check can be switched off
 - Light and dark theme; every option in the Settings screen
 
-[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/dfuchss/hermod/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/dfuchss/hermod/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/dfuchss/hermod/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/dfuchss/hermod/compare/v0.1.1...v0.1.2
