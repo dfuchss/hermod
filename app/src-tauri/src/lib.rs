@@ -52,11 +52,17 @@ use tauri::{Manager, RunEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-/// The app's name on Linux, where GTK reports it as the windows' Wayland `app_id` and X11
-/// `WM_CLASS`: the `productName` the bundles name their desktop file after (`Hermod.desktop`,
-/// `StartupWMClass=Hermod`), so the desktop shows Hermod's icon and ties the badge and
-/// notifications to it. Without it, GTK takes the binary's name, `hermod`.
+/// The app's id on Linux: the `identifier` of `tauri.conf.json`. GTK takes the windows' Wayland
+/// `app_id` and X11 `WM_CLASS` from the program name set to it, which the desktop matches to the
+/// entry `org.fuchss.hermod.desktop` (the one Settings installs) or to an entry with
+/// `StartupWMClass=org.fuchss.hermod` (the bundles' `Hermod.desktop`). `KWin` takes the title
+/// bar's icon only from the entry named after the app id; GTK cannot hand it an icon on Wayland.
+/// Without it, GTK takes the binary's name, `hermod`.
 #[cfg(any(target_os = "linux", test))]
+const APP_ID: &str = "org.fuchss.hermod";
+
+/// The app's name on Linux, as `GLib` reports it to people.
+#[cfg(target_os = "linux")]
 const APP_NAME: &str = "Hermod";
 
 /// How long quitting waits for the IMAP connections to log out before giving up.
@@ -75,7 +81,7 @@ pub fn run() {
     // Before GTK starts, which reads the name once.
     #[cfg(target_os = "linux")]
     {
-        glib::set_prgname(Some(APP_NAME));
+        glib::set_prgname(Some(APP_ID));
         glib::set_application_name(APP_NAME);
     }
     with_menu(with_plugins(tauri::Builder::default()))
@@ -644,15 +650,18 @@ mod tests {
         }
     }
 
-    /// The Linux windows' `app_id` names the bundles' desktop file, whose `StartupWMClass` is the
-    /// product name too.
+    /// The Linux windows' `app_id` is the identifier, which the bundles' desktop file names in
+    /// `StartupWMClass`.
     #[test]
     fn the_linux_app_id_names_the_desktop_file() {
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).expect("JSON");
-        assert_eq!(conf["productName"], super::APP_NAME);
+        assert_eq!(conf["identifier"], super::APP_ID);
         let template = include_str!("../linux/Hermod.desktop");
-        assert!(template.contains("StartupWMClass={{name}}"), "{template}");
+        assert!(
+            template.contains("StartupWMClass=org.fuchss.hermod\n"),
+            "{template}"
+        );
         assert!(template.contains("Exec={{exec}} %u"), "{template}");
         // A mail client: listed with the others, and the mailto: handler (the bundler fills in
         // x-scheme-handler/mailto from the deep-link schemes; a list ends with a semicolon).

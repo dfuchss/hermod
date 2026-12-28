@@ -4,7 +4,7 @@ Categories=Network;Email;Office;
 Comment={{comment}}
 {{/if}}
 Exec={{exec}} %u
-StartupWMClass={{name}}
+StartupWMClass=org.fuchss.hermod
 Icon={{icon}}
 Name={{name}}
 Terminal=false
