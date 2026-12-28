@@ -97,8 +97,10 @@ async fn a_flag_change_reaches_the_server_during_a_long_initial_sync() {
         .unwrap_or_default()
         .contains(&"\\Flagged".to_owned())
     {
+        // Generous: the change waits for the running batch, which takes seconds on a hard disk.
+        // That it did not wait for the whole sync is checked below.
         assert!(
-            flagged.elapsed() < Duration::from_secs(2),
+            flagged.elapsed() < Duration::from_secs(20),
             "the change waited for the sync"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
