@@ -256,11 +256,11 @@ The Dock icon (macOS) or the launcher (Linux desktops with a badge API) shows th
 
 ## Opening `mailto:` links
 
-Hermod handles `mailto:` links (RFC 6068: to, cc, bcc, subject, body, in-reply-to; attachments, `from` and other headers are ignored) by opening a prefilled compose window; a second launch hands its link to the running instance. No program may make itself the default mail app, so you choose it once (Settings → General and the intro show the steps for your system):
+Hermod handles `mailto:` links (RFC 6068: to, cc, bcc, subject, body, in-reply-to; attachments, `from` and other headers are ignored) by opening a prefilled compose window; a second launch hands its link to the running instance. To make Hermod the default mail app, use the intro or Settings → General → Desktop integration:
 
-- macOS: Apple Mail → Settings → General → Default email reader → Hermod (needs the app bundle).
-- Windows: Settings → Apps → Default apps → Hermod.
-- Linux: `xdg-mime default <Hermod's .desktop file> x-scheme-handler/mailto`; the desktop entry lists Hermod with the mail apps.
+- macOS: **Set as default** beside Mail links (needs the app bundle, in your Applications folder).
+- Windows: **Install** adds Hermod to the Start menu, then **Open Windows settings…** leads to the page where you choose Hermod for MAILTO.
+- Linux: **Install** adds Hermod to the app menu, then **Set as default**.
 
 ## Settings
 

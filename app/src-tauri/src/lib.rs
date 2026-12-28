@@ -20,7 +20,6 @@ mod demo_dav;
 mod demo_discovery;
 #[cfg(feature = "demo")]
 mod demo_pgp;
-mod desktop_entry;
 mod discovery;
 mod error;
 mod events;
@@ -36,6 +35,7 @@ mod regional;
 mod reminders;
 mod remote_images;
 mod rules;
+mod self_install;
 mod settings;
 mod state;
 mod storage;
@@ -52,17 +52,16 @@ use tauri::{Manager, RunEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
-/// The app's id on Linux: the `identifier` of `tauri.conf.json`. GTK takes the windows' Wayland
+/// The app's id on Linux and Windows: the `identifier` of `tauri.conf.json`. Windows matches
+/// the windows to the Start menu shortcut by it. On Linux GTK takes the windows' Wayland
 /// `app_id` and X11 `WM_CLASS` from the program name set to it, which the desktop matches to the
 /// entry `org.fuchss.hermod.desktop` (the one Settings installs) or to an entry with
 /// `StartupWMClass=org.fuchss.hermod` (the bundles' `Hermod.desktop`). `KWin` takes the title
 /// bar's icon only from the entry named after the app id; GTK cannot hand it an icon on Wayland.
 /// Without it, GTK takes the binary's name, `hermod`.
-#[cfg(any(target_os = "linux", test))]
 const APP_ID: &str = "org.fuchss.hermod";
 
-/// The app's name on Linux, as `GLib` reports it to people.
-#[cfg(target_os = "linux")]
+/// The app's name in menus and settings and, on Linux, as `GLib` reports it to people.
 const APP_NAME: &str = "Hermod";
 
 /// How long quitting waits for the IMAP connections to log out before giving up.
@@ -78,19 +77,14 @@ pub fn run() {
     {
         std::process::exit(exit_code);
     }
-    // Before GTK starts, which reads the name once.
+    // Before GTK starts, which reads the names once.
+    tauri_plugin_self_install::set_app_id(APP_ID);
     #[cfg(target_os = "linux")]
-    {
-        glib::set_prgname(Some(APP_ID));
-        glib::set_application_name(APP_NAME);
-    }
+    glib::set_application_name(APP_NAME);
     with_menu(with_plugins(tauri::Builder::default()))
         .setup(setup)
         .invoke_handler(message_window::guarded(tauri::generate_handler![
             commands::app_info,
-            desktop_entry::desktop_entry,
-            desktop_entry::install_desktop_entry,
-            desktop_entry::uninstall_desktop_entry,
             commands::list_accounts,
             commands::add_account,
             commands::check_account_login,
@@ -284,13 +278,14 @@ fn with_menu(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> 
     })
 }
 
-/// Adds the plugins. They are used from Rust only, except the updater (release builds), whose
-/// status and commands the main window's capability grants.
+/// Adds the plugins. They are used from Rust only, except the updater (release builds) and the
+/// installer, whose status and commands the main window's capability grants.
 fn with_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
     let builder = single_instance(builder);
     #[cfg(feature = "ui-bridge")]
     let builder = ui_bridge::intercept_channels(builder);
     updates::with_updater(builder)
+        .plugin(self_install::plugin())
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -583,7 +578,6 @@ mod tests {
         handler.extend(names(source, "transfer::", ','));
         handler.extend(names(source, "storage::", ','));
         handler.extend(names(source, "data_location::", ','));
-        handler.extend(names(source, "desktop_entry::", ','));
         let manifest = names(include_str!("../build.rs"), "\"", '"');
         assert!(handler.len() > 10);
         assert_eq!(handler, manifest);
@@ -610,7 +604,8 @@ mod tests {
     /// Printing, the signature list and downloading mail by hand are the main window's:
     /// compose windows get nothing new (they read the signatures with the accounts), and no
     /// window gets the webview plugin's print, which the app calls from Rust. The only plugin
-    /// permission is the updater's (its status and commands), for the About dialog.
+    /// permissions are the updater's, for the About dialog, and the installer's, for the
+    /// settings and the intro.
     #[test]
     fn printing_and_signatures_belong_to_the_main_window() {
         let main = include_str!("../capabilities/main.json");
@@ -626,7 +621,9 @@ mod tests {
         }
         assert!(
             others.iter().all(|permission| {
-                permission.starts_with("core:event:") || permission == "self-update:default"
+                permission.starts_with("core:event:")
+                    || ["self-update:default", "self-install:default"]
+                        .contains(&permission.as_str())
             }),
             "{others:?}"
         );
@@ -682,7 +679,7 @@ mod tests {
     /// A compose window gets exactly the commands it calls (no reading mail, no mailbox
     /// changes) and nothing else: no event permission, as a page listening to any target
     /// hears the events sent to every window (close requests come through a channel), and no
-    /// updater permission.
+    /// updater or installer permission.
     #[test]
     fn the_compose_capability_grants_only_what_compose_needs() {
         let capability = include_str!("../capabilities/compose.json");
@@ -692,6 +689,7 @@ mod tests {
         assert!(!capability.contains("core:event"), "{capability}");
         // Nor the updater's status and commands: updates belong to the main window's About.
         assert!(!capability.contains("self-update"), "{capability}");
+        assert!(!capability.contains("self-install"), "{capability}");
         let json: serde_json::Value = serde_json::from_str(capability).expect("JSON");
         assert_eq!(json["windows"], serde_json::json!(["compose-*"]));
         let main: serde_json::Value =

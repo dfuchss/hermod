@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "The main window: the app's own commands, listening to backend events and the updater's status and commands (self-update:default, release builds and builds with update-testing). The other plugins are used from Rust only and get no permission. Compose and message windows have their own files (compose.json, message.json).",
+  "description": "The main window: the app's own commands, listening to backend events, the updater's status and commands (self-update:default, release builds and builds with update-testing) and the installer's (self-install:default). The other plugins are used from Rust only and get no permission. Compose and message windows have their own files (compose.json, message.json).",
   "windows": [
     "main"
   ],
@@ -9,10 +9,8 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "self-update:default",
+    "self-install:default",
     "allow-app-info",
-    "allow-desktop-entry",
-    "allow-install-desktop-entry",
-    "allow-uninstall-desktop-entry",
     "allow-list-accounts",
     "allow-add-account",
     "allow-check-account-login",

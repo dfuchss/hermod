@@ -29,7 +29,7 @@ install -Dm755 hermod-linux-x86_64 ~/.local/bin/hermod
 hermod
 ```
 
-Both update themselves from the releases (About Hermod) when they run from a folder you may write to. Neither brings an app menu entry; Settings → General → App menu entry adds one (see below).
+Both update themselves from the releases (About Hermod) when they run from a folder you may write to. Neither brings an app menu entry; Settings → General → Desktop integration adds one (see below).
 
 ## Data locations
 
@@ -43,8 +43,8 @@ Both update themselves from the releases (About Hermod) when they run from a fol
 
 - Desktops with the launcher badge API show the unread count.
 - `Ctrl+P` prints the open message.
-- Default mail app: `xdg-mime default <Hermod's .desktop file> x-scheme-handler/mailto`.
-- App menu entry: the AppImage and the release binary come without one. Settings → General → App menu entry (not shown for builds from source) installs `org.fuchss.hermod.desktop` (it starts the running AppImage or binary and handles `mailto:`) in `$XDG_DATA_HOME/applications` and Hermod's icons in `$XDG_DATA_HOME/icons/hicolor` (default `~/.local/share`), for you only; Uninstall removes exactly these files. It replaces an entry of that name you wrote yourself, and offers Update when the entry starts another copy of Hermod. KDE Plasma is told about the new icons at once.
+- Default mail app: Settings → General → Desktop integration → Mail links → **Set as default**, once Hermod is in the app menu. It writes your choice to `mimeapps.list`, as `xdg-mime` does.
+- App menu entry: the AppImage and the release binary come without one. Settings → General → Desktop integration (not shown for builds from source) installs `org.fuchss.hermod.desktop` (it starts the running AppImage or binary and handles `mailto:`) in `$XDG_DATA_HOME/applications` and its icons in `$XDG_DATA_HOME/icons/hicolor` (default `~/.local/share`), for you only; **Uninstall** removes exactly these files. It replaces an entry of that name you wrote yourself, and offers **Update** when the entry starts another copy of Hermod. KDE Plasma is told about the new icons at once.
 - Linux has no "downloaded from the internet" mark, so legacy Office attachments (`.doc`, `.xls`, `.ppt`, `.rtf`) are only saved, not opened.
 
 ## KDE and Wayland

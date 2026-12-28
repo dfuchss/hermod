@@ -46,12 +46,13 @@ install -Dm755 hermod-linux-x86_64 ~/.local/bin/hermod
 hermod
 ```
 
-Settings → General → App menu entry adds Hermod to your desktop's app menu and as a `mailto:` handler.
+Settings → General → Desktop integration adds Hermod to your desktop's app menu and makes it the app for `mailto:` links.
 
 ### Windows
 
 Hermod needs the WebView2 Runtime, which Windows 11 and current Windows 10 include. It is a single program file
-without an installer: move it to a folder of your own and start it from there.
+without an installer: move it to a folder of your own and start it from there. Settings → General → Desktop integration
+adds it to the Start menu and registers it for `mailto:` links.
 
 > **This build is not signed**, so Windows SmartScreen warns on the first start of a downloaded copy
 > ("Windows protected your PC"). Click **More info**, then **Run anyway**.

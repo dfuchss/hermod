@@ -7,6 +7,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Windows: Settings → General → Desktop integration adds Hermod to the Start menu and registers it for `mailto:` links, and removes both again; then it opens the Windows settings to make Hermod the default
+- macOS and Linux: **Set as default** makes Hermod the app for `mailto:` links
+
+### Changed
+
+- The intro step for mail links does the work itself instead of listing instructions
+- Linux: the app menu entry is now under Settings → General → Desktop integration; existing entries keep working
+
 ## [0.2.2] - 2026-12-28
 
 ### Fixed

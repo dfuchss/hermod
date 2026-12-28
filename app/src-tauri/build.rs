@@ -6,9 +6,6 @@
 /// Every command of the app. Windows other than `main` get their own capability file.
 const COMMANDS: &[&str] = &[
     "app_info",
-    "desktop_entry",
-    "install_desktop_entry",
-    "uninstall_desktop_entry",
     "list_accounts",
     "add_account",
     "check_account_login",

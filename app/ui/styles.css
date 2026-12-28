@@ -1392,13 +1392,28 @@ input[type="checkbox"].switch:disabled { opacity: .55; cursor: default; }
 .intro-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 .intro-actions button svg { width: var(--icon-sm); height: var(--icon-sm); }
 
-/* Using Hermod for mailto: links (Settings → General, the intro). */
-.mail-app-steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--text-md); color: var(--text-secondary); line-height: var(--leading-normal); }
-.mail-app-steps li::marker { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
-.mail-app-row .setting-label, .desktop-entry-row .setting-label { display: flex; align-items: center; gap: var(--space-2); }
-.mail-app-row .setting-label svg, .desktop-entry-row .setting-label svg { width: var(--icon-md); height: var(--icon-md); color: var(--text-tertiary); }
-.desktop-entry-row .hint { overflow-wrap: anywhere; }
-.mail-app-row .mail-app-steps { margin-top: var(--space-2); font-size: var(--text-sm); }
+.intro-mail-links { font-size: var(--text-md); color: var(--text-secondary); line-height: var(--leading-normal); }
+
+/* The section of the self-install library in Settings → General (its markup uses these class
+   names), as a group of setting rows: label and state at the left, the buttons at the right. */
+.self-install .install-title { margin-top: var(--space-6); }
+.self-install .form {
+  gap: 0; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-raised);
+  margin-bottom: var(--space-4); overflow: hidden;
+}
+.self-install .frow {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--space-4); row-gap: 2px;
+  align-content: center; min-height: 56px; padding: var(--space-3) var(--space-4);
+}
+.self-install .frow + .frow { border-top: 1px solid var(--line-subtle); }
+.self-install .flabel { font-size: var(--text-md); font-weight: var(--weight-medium); color: var(--text); }
+.self-install .fctl { display: contents; }
+.self-install .install-state { grid-column: 1; font-size: var(--text-sm); color: var(--text-tertiary); overflow-wrap: anywhere; }
+.self-install .install-actions { grid-column: 2; grid-row: 1 / span 2; align-self: center; display: flex; gap: var(--space-2); }
+.self-install .note.error {
+  margin-bottom: var(--space-4); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md);
+  background: var(--danger-soft); color: var(--danger); font-size: var(--text-sm);
+}
 .entry.drop-over { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
 /* While messages are dragged, a folder's label and icons let the pointer through: moving over
    them is no leaving of the folder (no flicker of its highlight). */
