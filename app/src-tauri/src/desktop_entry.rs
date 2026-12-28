@@ -104,8 +104,8 @@ mod platform {
 
 /// The files of the entry, below a data folder: `applications/org.fuchss.hermod.desktop` and
 /// `icons/hicolor/<size>/apps/org.fuchss.hermod.png`. The entry is named after the app's
-/// identifier, as the desktop's own lists (default apps, `xdg-mime`) show it; the window's
-/// app id is `Hermod` (see `APP_NAME` in `lib.rs`), which `StartupWMClass` ties to the entry.
+/// identifier, which is also the window's app id (see `APP_ID` in `lib.rs`): `KWin` finds the
+/// title bar's icon only through the entry named after it.
 #[cfg(target_os = "linux")]
 mod linux {
     use hermod_protocol::DesktopEntryState;
@@ -252,7 +252,7 @@ mod linux {
              Terminal=false\n",
             exec = quote_program(program),
             try_exec = escape_value(program),
-            wm_class = crate::APP_NAME,
+            wm_class = crate::APP_ID,
         ))
     }
 
@@ -402,7 +402,7 @@ mod linux {
                 "Type=Application",
                 "Name=Hermod",
                 "Icon=org.fuchss.hermod",
-                "StartupWMClass=Hermod",
+                "StartupWMClass=org.fuchss.hermod",
                 "TryExec=/home/u/My Apps/Hermod.AppImage",
                 "MimeType=x-scheme-handler/mailto;",
                 "Categories=Network;Email;Office;",
@@ -413,12 +413,19 @@ mod linux {
             assert!(render(Path::new("/a\nb")).is_err());
         }
 
+        /// `KWin` shows the title bar's icon only from the entry named after the window's app id.
+        #[test]
+        fn the_entry_is_named_after_the_app_id() {
+            assert_eq!(ENTRY_FILE, format!("{}.desktop", crate::APP_ID));
+            assert_eq!(ICON_NAME, crate::APP_ID);
+        }
+
         /// The bundles' entry (the template of the deb and the rpm) and this one agree.
         #[test]
         fn the_entry_matches_the_bundles_template() {
             let template = include_str!("../linux/Hermod.desktop");
             let entry = render(Path::new("/opt/hermod")).unwrap();
-            for key in ["Categories=", "Terminal=", "Type="] {
+            for key in ["Categories=", "StartupWMClass=", "Terminal=", "Type="] {
                 let line = |text: &str| {
                     text.lines()
                         .find(|line| line.starts_with(key))
