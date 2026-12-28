@@ -21,7 +21,8 @@ Hermod updates itself from the releases (About Hermod) when it runs from that fi
 ## Desktop integration
 
 - Windows has no number badge: the taskbar button gets a red dot while there is unread mail.
-- Default mail app: Settings → Apps → Default apps → Hermod.
+- Start menu: Settings → General → Desktop integration → **Install** adds a shortcut for you only and registers Hermod for `mailto:` links; **Uninstall** removes both. If you move the program file, **Update** points them to the new place.
+- Default mail app: after that, **Open Windows settings…** beside Mail links; choose Hermod for MAILTO there. Windows lets only you change a default.
 - Opened and saved attachments get a `Zone.Identifier` (from the internet), so Office opens them in protected view.
 
 ## GnuPG

@@ -222,6 +222,9 @@ untrusted throwaway CA. Any other build (e.g. the bundle) runs against them afte
 - [ ] Run `hermod-cli --data-dir B sync` while choosing B (a Hermod folder) in *Move…*. Expected: *Replace it* and *Use it as is* are refused; B is unchanged.
 - [ ] During a move, open a `mailto:` link. Expected: a message says Hermod is moving its data; no compose window opens.
 - [ ] Eject the drive with the data folder, start Hermod. Expected: refused with "is its drive connected?"; it starts again once the drive is back (or after deleting `storage.toml`).
+- [ ] Release build outside a Cargo target folder, Settings → General → Desktop integration. Linux and Windows: **Install**, start Hermod from the menu (its icon and window belong together), then make it the default for mail links (Windows: in the settings page that opens) and click a `mailto:` link in a browser. Expected: a compose window opens; back in Hermod the row says so. Move the program file and start it: **Update** is offered. **Uninstall** removes the entry.
+- [ ] macOS: with the bundle in Applications, **Set as default** beside Mail links, then click a `mailto:` link. Expected: a compose window opens and the row says so.
+- [ ] The same steps in the intro (fresh start, second step).
 
 ## 12. Quit
 

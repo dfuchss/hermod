@@ -2411,6 +2411,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "gio-unix"
+version = "0.22.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8e099bbdf44c366ee73046d564b7ffdc8b370b69e2c082a89e49df1b5c85251b"
+dependencies = [
+ "gio",
+ "gio-unix-sys",
+ "glib",
+ "libc",
+]
+
+[[package]]
+name = "gio-unix-sys"
+version = "0.22.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7ef12a1e976cf8bdb26263fcfd5776bfd820d6dc21ce788127733cda1f50c31"
+dependencies = [
+ "gio-sys",
+ "glib-sys",
+ "gobject-sys",
+ "libc",
+ "system-deps 9.0.1",
+]
+
+[[package]]
 name = "glib"
 version = "0.22.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2662,7 +2687,6 @@ name = "hermod"
 version = "0.2.2"
 dependencies = [
  "chrono",
- "gio",
  "glib",
  "hermod-dav",
  "hermod-engine",
@@ -2682,6 +2706,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-notification",
  "tauri-plugin-opener",
+ "tauri-plugin-self-install",
  "tauri-plugin-self-update",
  "tauri-plugin-single-instance",
  "tempfile",
@@ -2934,6 +2959,7 @@ dependencies = [
  "leptos_icons",
  "serde",
  "serde-wasm-bindgen",
+ "tauri-self-install-leptos",
  "tauri-self-update-leptos",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -6949,6 +6975,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-plugin-self-install"
+version = "0.1.0"
+source = "git+https://github.com/dfuchss/tauri-self-install?tag=v0.1.0#bac75c52f8d2135ed09290d89c7709aa05e03850"
+dependencies = [
+ "tauri",
+ "tauri-plugin",
+ "tauri-self-install",
+ "tauri-self-install-protocol",
+]
+
+[[package]]
 name = "tauri-plugin-self-update"
 version = "0.1.2"
 source = "git+https://github.com/dfuchss/tauri-self-update?tag=v0.1.2#796d33244b2d1ec3261898733c24c95072690763"
@@ -7024,6 +7061,49 @@ dependencies = [
  "webview2-com",
  "windows",
  "wry",
+]
+
+[[package]]
+name = "tauri-self-install"
+version = "0.1.0"
+source = "git+https://github.com/dfuchss/tauri-self-install?tag=v0.1.0#bac75c52f8d2135ed09290d89c7709aa05e03850"
+dependencies = [
+ "block2",
+ "gio",
+ "gio-unix",
+ "glib",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-uniform-type-identifiers",
+ "plist",
+ "tauri-self-install-protocol",
+ "tempfile",
+ "windows",
+ "windows-registry 0.6.1",
+]
+
+[[package]]
+name = "tauri-self-install-leptos"
+version = "0.1.0"
+source = "git+https://github.com/dfuchss/tauri-self-install?tag=v0.1.0#bac75c52f8d2135ed09290d89c7709aa05e03850"
+dependencies = [
+ "js-sys",
+ "leptos",
+ "serde",
+ "serde-wasm-bindgen",
+ "tauri-self-install-protocol",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "tauri-self-install-protocol"
+version = "0.1.0"
+source = "git+https://github.com/dfuchss/tauri-self-install?tag=v0.1.0#bac75c52f8d2135ed09290d89c7709aa05e03850"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

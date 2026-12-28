@@ -44,7 +44,9 @@ test('the intro walks through account, mail app and shortcuts', async ({ app }) 
   await expect(page.locator('dialog[open]')).toHaveCount(1);
   await page.keyboard.press('Escape');
   await expect(wizard.getByRole('heading', { name: 'Open mail links in Hermod' })).toBeVisible();
-  await expect(wizard.getByRole('list')).toBeVisible();
+  // The demo's sample state: in the app menu, not yet the default.
+  await expect(wizard.getByText('Hermod can open mail links, but is not the default yet.')).toBeVisible();
+  await expect(wizard.getByRole('button', { name: 'Set as default' })).toBeEnabled();
   await shoot(page, 'intro-mail-app');
 
   await wizard.getByRole('button', { name: 'Back' }).click();

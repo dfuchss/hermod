@@ -6,7 +6,7 @@
 use crate::dialog::Modal;
 use crate::icon::Icon;
 use crate::keys;
-use crate::mail_app::MailAppSteps;
+use crate::self_install::MailLinkCard;
 use crate::settings::{Settings, save_general};
 use crate::state::Ui;
 use hermod_protocol::IntroState;
@@ -266,11 +266,8 @@ fn AccountStep() -> impl IntoView {
 fn MailAppStep() -> impl IntoView {
     view! {
         <StepHeader icon=icondata::LuMailCheck title="Open mail links in Hermod"
-            text="Make Hermod your mail app, and a click on an email address in your browser or another app opens a new message here. Only your system can set this:" />
-        <div class="intro-card">
-            <MailAppSteps />
-        </div>
-        <p class="hint">"You find this in Settings → General too."</p>
+            text="Make Hermod your mail app, and a click on an email address in your browser or another app opens a new message here." />
+        <MailLinkCard />
     }
 }
 

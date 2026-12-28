@@ -26,7 +26,7 @@ Hermod updates itself from the releases (About Hermod: check, install, switch au
 ## Desktop integration
 
 - The Dock icon shows the unread count of all INBOXes; notifications for new mail come from Notification Center.
-- To make Hermod the default mail app: Apple Mail → Settings → General → Default email reader → Hermod. This needs the app bundle, not a binary started from the terminal.
+- To make Hermod the default mail app: Settings → General → Desktop integration → Mail links → **Set as default**; macOS may ask you to confirm. This needs the app bundle, not a binary started from the terminal.
 - `⌘Q` asks every open compose window to save its draft before Hermod quits.
 - Saved and opened attachments get the quarantine attribute, so Gatekeeper checks them.
 

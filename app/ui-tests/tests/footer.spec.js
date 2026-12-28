@@ -20,8 +20,8 @@ test('the footer: sync, switches, help and settings', async ({ app }) => {
   for (const name of ['Sync now', 'Mail', 'Calendar', 'Contacts', 'Help', 'Settings']) {
     await expect(bar.getByRole('button', { name, exact: true })).toBeVisible();
   }
-  // Moved out of the footer: the add-account dialog is in Settings → Accounts, the mailto
-  // steps in Settings → General, the shortcuts in Help.
+  // Moved out of the footer: the add-account dialog is in Settings → Accounts, mail
+  // links in Settings → General, the shortcuts in Help.
   for (const name of ['Add account', 'Default mail app', 'Keyboard shortcuts']) {
     await expect(bar.getByRole('button', { name, exact: true })).toHaveCount(0);
   }
@@ -31,7 +31,13 @@ test('the footer: sync, switches, help and settings', async ({ app }) => {
   await shoot(page, 'footer-window');
 
   await openSettings(page);
-  await expect(settings(page).getByText('Use Hermod for mailto: links')).toBeVisible();
+  const integration = settings(page).locator('.self-install');
+  await expect(integration.getByRole('heading', { name: 'Desktop integration' })).toBeVisible();
+  await expect(integration.getByText('Hermod is in your app menu, with its icon.')).toBeVisible();
+  await expect(integration.getByRole('button', { name: 'Uninstall' })).toBeVisible();
+  await expect(integration.getByRole('button', { name: 'Set as default' })).toBeVisible();
+  await integration.scrollIntoViewIfNeeded();
+  await shoot(page, 'settings-desktop-integration');
   await expect(bar.getByRole('button', { name: 'Mail', exact: true })).not.toHaveAttribute('aria-current', 'page');
   await settings(page).getByRole('button', { name: 'Accounts', exact: true }).click();
   await expect(settings(page).getByRole('button', { name: 'Add account' })).toBeVisible();
