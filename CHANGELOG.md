@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-28
+
+### Fixed
+
+- Linux: the window's title bar shows Hermod's icon instead of a generic one on KDE Plasma (Wayland) when Hermod is in the app menu
+
 ## [0.2.1] - 2026-12-28
 
 ### Fixed
@@ -156,7 +162,8 @@ First release, a beta: Hermod is used every day by its author, but expect rough 
 - Release builds update themselves from GitHub Releases, checked against `SHA256SUMS`; the automatic check can be switched off
 - Light and dark theme; every option in the Settings screen
 
-[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/dfuchss/hermod/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/dfuchss/hermod/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/dfuchss/hermod/compare/v0.1.3...v0.2.0
 [0.1.3]: https://github.com/dfuchss/hermod/compare/v0.1.2...v0.1.3
