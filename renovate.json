@@ -9,6 +9,11 @@
       "automerge": true
     },
     {
+      "description": "rusqlite_migration requires one rusqlite minor version, so both must move together",
+      "matchPackageNames": ["rusqlite", "rusqlite_migration"],
+      "groupName": "rusqlite"
+    },
+    {
       "description": "The Linux runners stay on the oldest supported Ubuntu LTS: the AppImage needs at least the build machine's glibc",
       "matchDatasources": ["github-runners"],
       "matchDepNames": ["ubuntu"],
