@@ -13,16 +13,14 @@ permissions:
 
 jobs:
   check:
-    uses: dfuchss/actions/.github/workflows/tauri-check.yml@main
+    uses: dfuchss/actions/.github/workflows/tauri-check.yml@faster-tauri-ci-test
     with:
       # The tests against the real gpg, gpgsm (S/MIME) and dirmngr (CRLs) run on Linux, whatever
       # the runner image brings; on macOS and Windows they run only where GnuPG is installed.
       extra-packages: gpg gpgsm dirmngr
 
   debug-builds:
-    needs: check
-    if: needs.check.outputs.code == 'true'
-    uses: dfuchss/actions/.github/workflows/tauri-build.yml@main
+    uses: dfuchss/actions/.github/workflows/tauri-build.yml@faster-tauri-ci-test
     with:
       package: hermod
       app-name: Hermod
