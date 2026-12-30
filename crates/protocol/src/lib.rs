@@ -60,7 +60,7 @@ pub use mail::{
     DraftSummary, EncryptionChoice, EngineEvent, FailedMail, HeaderMailbox, LoginFailure,
     LoginServer, MailboxSummary, MessageFilter, MessageSort, MessageSummary, MessageWindowNotice,
     MessageWindowStart, MoveDirection, NewAccount, NewMailItem, OBSCURED_SUBJECT, PopOptions,
-    ReplyKind, SortKey, SyncCounts, WindowAction, WindowContact,
+    ReplyKind, SortKey, SyncCounts, WindowAction, WindowContact, is_obscured_subject,
 };
 pub use own_keys::{
     EXPIRY_WARNING_DAYS, ImportedCertificate, KeyExpiryWarning, NewOwnKey, OwnKey, OwnKeyChoice,

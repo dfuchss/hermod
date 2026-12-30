@@ -6,17 +6,22 @@
 //! them back from a payload; the engine decides when they may be shown.
 //!
 //! Own code: no maintained crate implements RFC 9788; the MIME writing is `mail-builder`'s,
-//! the parsing `mail-parser`'s. Legacy display parts are not written (open point): clients
-//! without header protection show `[...]` as the subject of encrypted mail.
+//! the parsing `mail-parser`'s. Legacy display parts are not written: clients without header
+//! protection show `[...]` as the subject of encrypted mail.
+//!
+//! Thunderbird reads no RFC 9788 yet (bug 1991625), only its predecessor, which marks the same
+//! part with `protected-headers="v1"`: outgoing payloads carry that parameter too (an encrypted
+//! text in a `multipart/mixed`, as Thunderbird ignores it on a text: bug 1835803), and
+//! [`older_protected_subject`] reads the subject of mail that has nothing else.
 
 use std::borrow::Cow;
 
 use mail_builder::headers::HeaderType;
 use mail_builder::headers::raw::Raw;
-use mail_builder::mime::MimePart;
+use mail_builder::mime::{BodyPart, MimePart};
 
 use crate::compose::{
-    Draft, MessageIdentity, TextEncoding, body_part_with, message_headers, write_part,
+    Draft, MessageIdentity, TextEncoding, body_part_with, message_headers, multipart, write_part,
 };
 use crate::pgp::has_from_line;
 
@@ -63,6 +68,10 @@ pub fn protected_body(
 ) -> Vec<u8> {
     let write = |encoding| {
         let mut part = body_part_with(draft, encoding);
+        let is_multipart = matches!(part.contents, BodyPart::Multipart(_));
+        if protection == HeaderProtection::Cipher && !is_multipart {
+            part = multipart("multipart/mixed", vec![part]);
+        }
         protect_part(&mut part, draft, identity, protection);
         write_part(part)
     };
@@ -84,9 +93,10 @@ fn protect_part<'x>(
 ) {
     for (name, value) in &mut part.headers {
         if let ("Content-Type", HeaderType::ContentType(content_type)) = (name.as_ref(), value) {
-            content_type
-                .attributes
-                .push((Cow::Borrowed("hp"), Cow::Borrowed(protection.value())));
+            content_type.attributes.extend([
+                (Cow::Borrowed("hp"), Cow::Borrowed(protection.value())),
+                (Cow::Borrowed("protected-headers"), Cow::Borrowed("v1")),
+            ]);
         }
     }
     let Some(from) = draft.from.as_ref() else {
@@ -155,6 +165,20 @@ pub fn protected_headers(payload: &[u8]) -> Option<ProtectedHeaders> {
     })
 }
 
+/// The subject in the decrypted `payload` if its root is marked `protected-headers="v1"`, as
+/// clients from before RFC 9788 do. The marker does not say which fields were hidden, so only
+/// the subject is taken.
+pub fn older_protected_subject(payload: &[u8]) -> Option<String> {
+    let message = crate::parse(payload)?;
+    let version = message
+        .root_part()
+        .content_type()?
+        .attribute("protected-headers")?;
+    (version.trim() == "v1")
+        .then(|| crate::envelope(&message).subject)
+        .flatten()
+}
+
 /// The Cryptographic Payload of decrypted or unwrapped content: the signed part of a
 /// `multipart/signed` at its top, else the content itself.
 pub fn payload_of(content: &[u8]) -> Cow<'_, [u8]> {
@@ -201,6 +225,16 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("HP-Outer: Subject: [...]"), "{text}");
+        // For Thunderbird, which reads only the older marker, and only on a multipart.
+        let message = crate::parse(&body).expect("parsed");
+        assert!(matches!(
+            message.root_part().kind(),
+            mail_parser::PartKind::Multipart
+        ));
+        assert_eq!(
+            older_protected_subject(&body).as_deref(),
+            Some("Secret plans")
+        );
         assert!(
             text.contains("HP-Outer: From: \"Ada\" <ada@example.org>"),
             "{text}"
@@ -230,5 +264,18 @@ mod tests {
         assert_eq!(protected_headers(&body), None);
         let other = b"Content-Type: text/plain; hp=\"other\"\r\nFrom: a@b.c\r\n\r\nx\r\n";
         assert_eq!(protected_headers(other), None);
+        assert_eq!(older_protected_subject(&body), None);
+    }
+
+    #[test]
+    fn the_older_marker_gives_only_the_subject() {
+        let payload = b"Subject: Secret plans\r\nFrom: a@b.c\r\n\
+            Content-Type: multipart/mixed; boundary=\"x\"; protected-headers=\"v1\"\r\n\r\n\
+            --x\r\nContent-Type: text/plain\r\n\r\nHello\r\n--x--\r\n";
+        assert_eq!(protected_headers(payload), None);
+        assert_eq!(
+            older_protected_subject(payload).as_deref(),
+            Some("Secret plans")
+        );
     }
 }

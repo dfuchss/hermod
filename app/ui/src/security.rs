@@ -110,7 +110,7 @@ fn headers_badge(protection: &HeaderProtectionSummary) -> Option<AnyView> {
             "status-badge info",
             icondata::LuFileLock,
             "Subject encrypted",
-            "The subject and addresses were encrypted with the message; others saw only [...]",
+            "The subject was encrypted with the message; others saw only a placeholder",
         )
     } else if protection.signed {
         (

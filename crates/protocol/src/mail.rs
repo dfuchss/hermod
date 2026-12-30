@@ -9,6 +9,14 @@ use serde::{Deserialize, Serialize};
 /// the list shows it as a placeholder, the reader the decrypted subject.
 pub const OBSCURED_SUBJECT: &str = "[...]";
 
+/// Whether `subject`, the outer one of an encrypted message, only stands for the encrypted one:
+/// [`OBSCURED_SUBJECT`] or Thunderbird's `...`. Only for messages known to be encrypted, as
+/// others may well have the subject `...`.
+#[must_use]
+pub fn is_obscured_subject(subject: &str) -> bool {
+    matches!(subject.trim(), OBSCURED_SUBJECT | "...")
+}
+
 /// A configured account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountSummary {
