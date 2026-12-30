@@ -1,7 +1,7 @@
 name: docs
 
 # Mirrors docs/ into the repository's GitHub wiki with the shared workflow (dfuchss/actions); needs the secret
-# PAT_TOKEN.
+# PAT.
 on:
   push:
     branches: [main]
