@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
 ### Added
 
 - Windows: Settings → General → Desktop integration adds Hermod to the Start menu and registers it for `mailto:` links, and removes both again; then it opens the Windows settings to make Hermod the default
@@ -40,6 +42,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Linux: **Remove old copy** no longer names the web view's data, which stays in the default folder, as files of others
 - The intro keeps its height from step to step
 - Windows: scrollbars are slim and stay inside the rounded corners of dialogs, menus and text fields
+
+### Security
+
+- Updated html2text, which makes the text view of HTML mails, to its security release 0.17.5
 
 ## [0.2.2] - 2026-12-28
 
@@ -196,7 +202,8 @@ First release, a beta: Hermod is used every day by its author, but expect rough 
 - Release builds update themselves from GitHub Releases, checked against `SHA256SUMS`; the automatic check can be switched off
 - Light and dark theme; every option in the Settings screen
 
-[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/dfuchss/hermod/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/dfuchss/hermod/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/dfuchss/hermod/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/dfuchss/hermod/compare/v0.1.3...v0.2.0
