@@ -48,8 +48,12 @@ fn part_as_text(part: &MessagePart<'_>) -> Option<String> {
     }
 }
 
+/// Without table borders: mail uses tables for its layout, and their frames only clutter the text.
 fn html_to_text(html: &str) -> String {
-    html2text::from_read(bounded(html).as_bytes(), TEXT_WIDTH).unwrap_or_default()
+    html2text::config::plain()
+        .no_table_borders()
+        .string_from_read(bounded(html).as_bytes(), TEXT_WIDTH)
+        .unwrap_or_default()
 }
 
 /// `html` cut off after [`MAX_HTML_BYTES`] (the HTML parsers repair the cut) and flattened
@@ -84,6 +88,28 @@ mod tests {
 
         assert!(text.contains("first"));
         assert!(!text.contains("beyond the cap"));
+    }
+
+    #[test]
+    fn tables_are_converted_without_borders() {
+        let empty = "<table><tr><td>&nbsp;</td><td><p>&nbsp;</p></td></tr></table>";
+        let html = format!(
+            "<p>Hi</p>{empty}<table><tr><td>Name</td><td>Price</td></tr>\
+             <tr><td>Tea</td><td>3</td></tr></table><p>Bye</p>"
+        );
+
+        let text = html_to_text(&html);
+
+        assert!(
+            !text.contains(|character| ('\u{2500}'..='\u{257F}').contains(&character)),
+            "{text}"
+        );
+        for row in [["Name", "Price"], ["Tea", "3"]] {
+            assert!(
+                text.lines().any(|line| line.split_whitespace().eq(row)),
+                "{text}"
+            );
+        }
     }
 
     #[test]
