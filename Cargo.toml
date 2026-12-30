@@ -161,7 +161,7 @@ rpassword = "7"
 keyring-core = "1"
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
 windows-native-keyring-store = "1"
-zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "2", features = ["crypto-rust"] }
 
 # Smaller release binaries; panic stays unwind.
 # Keep target/ small: line tables are enough for backtraces in our own crates, and
