@@ -40,6 +40,31 @@ function accountsFile(testInfo) {
   return join(outputDir, 'run', testInfo.testId, 'hermod-demo', 'accounts.toml');
 }
 
+test('settings: a login that fails saves nothing until the check is skipped', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.keyboard.press('Meta+,');
+  const settings = page.getByRole('region', { name: 'Settings' });
+  await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Accounts' }).click();
+  await settings.locator('.account-row').filter({ hasText: 'Work' }).getByRole('button', { name: 'Edit' }).click();
+  const form = dialog(page);
+  const skip = form.getByRole('button', { name: 'Save without checking' });
+  await expect(skip).toBeHidden();
+
+  // The demo's incoming server refuses the password "wrong".
+  await form.getByLabel('Password', { exact: true }).fill('wrong');
+  await form.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(form.locator('.form-error'))
+    .toContainText('The incoming mail server refused the user name or password');
+  await shoot(page, 'settings-edit-login-refused');
+  expect(app.bridge.callsOf('update_account')).toHaveLength(0);
+
+  await skip.click();
+  await expect(form).toBeHidden();
+  expect(app.bridge.callsOf('check_account_edit')).toHaveLength(1);
+  expect(app.bridge.callsOf('update_account')).toHaveLength(1);
+});
+
 test('settings: edit a mail server and a DAV account, both saved to the accounts file', async ({ app }, testInfo) => {
   const page = app.main;
   await waitForInbox(page);
@@ -335,4 +360,17 @@ test('offline indicator, queued changes and the toast stack', async ({ app }) =>
     kind: 'connection-changed', account: 'Work', state: 'online',
   }));
   await expect(header).toHaveAccessibleName(/Online/);
+});
+
+test('adding another account fills in the name the first one sends with', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.keyboard.press('Meta+,');
+  const settings = page.getByRole('region', { name: 'Settings' });
+  await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Accounts' }).click();
+  await settings.getByRole('button', { name: 'Add account' }).click();
+  const form = dialog(page);
+  await form.getByLabel('Email address').first().fill('robin@studio.example');
+  await form.getByRole('button', { name: 'Enter settings manually' }).click();
+  await expect(form.getByLabel('Your name')).toHaveValue('Robin Vale');
 });

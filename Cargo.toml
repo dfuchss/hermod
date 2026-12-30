@@ -36,7 +36,7 @@ default-members = [
 [workspace.package]
 edition = "2024"
 rust-version = "1.98"
-version = "0.2.2"
+version = "0.3.0"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/dfuchss/hermod"
 authors = ["Dominik Fuchß"]
@@ -130,6 +130,8 @@ libdav = "=0.12.0"
 calcard = { version = "=0.3.14", default-features = false }
 # The date types of calcard's recurrence expansion (the version calcard uses).
 chrono = "0.4.40"
+# The name of the system's time zone (the version chrono uses).
+iana-time-zone = "0.1.65"
 http = "1"
 http-body-util = "0.1"
 hyper = "1"

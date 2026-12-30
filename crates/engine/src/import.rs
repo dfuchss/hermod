@@ -19,7 +19,8 @@
 //!
 //! No receiving server adds its `Authentication-Results` to imported mail, so a field the file
 //! put at the top would pass for the own server's. Each message gets one of Hermod's own on top
-//! ([`IMPORTED`]), whose authserv-id no account trusts.
+//! ([`IMPORTED`]), whose authserv-id no account trusts; an export leaves it out again
+//! ([`without_imported`]).
 
 use crate::connector::Connector;
 use crate::engine::Engine;
@@ -422,6 +423,11 @@ pub(crate) fn issue_at(
 /// never new mail, whatever its date.
 pub(crate) fn is_imported(stored: &[u8]) -> bool {
     stored.starts_with(IMPORTED)
+}
+
+/// `stored` as it goes out to a file: without [`IMPORTED`], which is Hermod's own.
+pub(crate) fn without_imported(stored: &[u8]) -> &[u8] {
+    stored.strip_prefix(IMPORTED).unwrap_or(stored)
 }
 
 /// The message with [`IMPORTED`] on top.

@@ -74,8 +74,10 @@ fn keep_focus_inside(dialog: &web_sys::HtmlDialogElement, backwards: bool) -> bo
     };
     let controls: Vec<web_sys::HtmlElement> = (0..found.length())
         .filter_map(|index| found.item(index)?.dyn_into::<web_sys::HtmlElement>().ok())
-        // Hidden ones (display: none) have no offset parent.
-        .filter(|control| control.offset_parent().is_some())
+        // Hidden ones (display: none) have no offset parent; inert ones take no focus.
+        .filter(|control| {
+            control.offset_parent().is_some() && matches!(control.closest("[inert]"), Ok(None))
+        })
         .collect();
     let active = web_sys::window()
         .and_then(|window| window.document())

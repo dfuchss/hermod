@@ -637,6 +637,68 @@ async fn moving_back_before_the_server_saw_the_move_is_a_change_of_the_original(
 }
 
 #[tokio::test]
+async fn keep_mine_after_a_move_back_keeps_their_changes_to_fields_i_did_not_edit() {
+    let card = |email: &str, note: &str| {
+        format!(
+            "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:eve\r\nFN:Eve\r\nEMAIL:{email}\r\n\
+             NOTE:{note}\r\nEND:VCARD\r\n"
+        )
+    };
+    let setup = Setup::new().await;
+    let contacts = contacts_of("ada");
+    let href = setup.cloud.put(
+        &contacts,
+        "eve.vcf",
+        &card("eve@example.invalid", "Old note"),
+    );
+    setup.sync().await;
+    let source = setup.book("cloud", "Contacts").await;
+    let target = setup.book("office", "Contacts").await;
+    setup.cloud.set_unavailable(true);
+    setup.office.set_unavailable(true);
+    let eve = setup.contact("Eve").await;
+    setup
+        .engine
+        .save_contact(
+            source,
+            Some(eve),
+            card("eve@mine.example.invalid", "Old note"),
+        )
+        .await
+        .expect("edit offline");
+    let copy = setup.engine.move_contact(eve, target).await.expect("move");
+    setup
+        .engine
+        .move_contact(copy, source)
+        .await
+        .expect("move back");
+    // Meanwhile they change the note.
+    setup.cloud.put(
+        &contacts,
+        "eve.vcf",
+        &card("eve@example.invalid", "Their note"),
+    );
+    setup.cloud.set_unavailable(false);
+    setup.office.set_unavailable(false);
+    setup.replay("cloud").await;
+    let conflicts = setup.conflicts().await;
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    assert!(conflicts[0].keeps_their_changes);
+    setup
+        .engine
+        .resolve_dav_conflict(conflicts[0].id, ConflictChoice::KeepMine)
+        .await
+        .expect("keep mine");
+    setup.replay("cloud").await;
+    let saved = setup.cloud.data(&href).expect("on the server");
+    assert!(
+        saved.contains("eve@mine.example.invalid") && saved.contains("NOTE:Their note"),
+        "{saved}"
+    );
+    assert_eq!(setup.pending().await, 0);
+}
+
+#[tokio::test]
 async fn a_copy_moved_on_before_it_was_saved_takes_the_wait_along() {
     let (setup, original) = with_eve().await;
     let office = setup.book("office", "Contacts").await;

@@ -41,6 +41,8 @@ struct Original {
     version: String,
     text: String,
     title: String,
+    /// A contact: the server's text its waiting changes started from (its text without any).
+    base: Option<String>,
 }
 
 /// An address book or a calendar (as the user set it up, see `calendar_overrides.rs`).
@@ -74,7 +76,7 @@ pub(crate) fn move_item(
     overrides: &Overrides,
 ) -> Result<Moved, Error> {
     store.atomically(|store| {
-        let original = original(store, item)?;
+        let mut original = original(store, item)?;
         let source = collection(store, item, original.collection, overrides)?;
         let target = collection(store, item, to, overrides)?;
         check(&source, &target, accounts)?;
@@ -103,7 +105,8 @@ pub(crate) fn move_item(
                     .to_owned(),
             ));
         }
-        if let Some((operation, _)) = &waiting {
+        if let Some((operation, payload)) = &waiting {
+            original.base.clone_from(&payload.base);
             store.remove_operation(operation.id)?;
         }
         remove(store, item)?;
@@ -267,6 +270,7 @@ fn move_stored(
             version: original.version.clone(),
             marked: None,
         }),
+        base: original.base.clone(),
         waits_for: Some(save),
         ..titled(original)
     };
@@ -315,7 +319,7 @@ fn move_new(
     };
     if deleted.collection == target.id {
         store.remove_operation(held.id)?;
-        return move_back(store, item, original, target, deleted);
+        return move_back(store, item, original, target, (deleted, deletion.base));
     }
     let source = store_account(store, item, deleted.collection)?;
     if to_local {
@@ -370,13 +374,14 @@ fn place_new(
 }
 
 /// The copy goes back to the original's place before the move reached the server: it becomes
-/// the original again, changed to the copy's text.
+/// the original again, changed to the copy's text (from the original's `base`, so that keeping
+/// it in a conflict still keeps the server's other changes).
 fn move_back(
     store: &Store,
     item: Item,
     original: &Original,
     target: &Collection,
-    deleted: Deleted,
+    (deleted, base): (Deleted, Option<String>),
 ) -> Result<Moved, Error> {
     let placement = Placement {
         collection: target.id,
@@ -385,7 +390,13 @@ fn move_back(
         text: &original.text,
     };
     let restored = insert(store, item, placement)?;
-    dav_queue::queue_save(store, &target.account, restored, &original.title, None)?;
+    dav_queue::queue_save(
+        store,
+        &target.account,
+        restored,
+        &original.title,
+        base.as_deref(),
+    )?;
     Ok(Moved {
         copy: restored,
         target: target.account.clone(),
@@ -409,6 +420,7 @@ fn original(store: &Store, item: Item) -> Result<Original, Error> {
                 remote_id: contact.remote_id,
                 version: contact.version,
                 title: contact.display_name.unwrap_or_else(|| "Contact".to_owned()),
+                base: Some(contact.vcard.clone()),
                 text: contact.vcard,
             }
         }
@@ -419,6 +431,7 @@ fn original(store: &Store, item: Item) -> Result<Original, Error> {
                 remote_id: event.remote_id,
                 version: event.version,
                 title: summary_of(&event.ical),
+                base: None,
                 text: event.ical,
             }
         }

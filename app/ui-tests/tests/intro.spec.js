@@ -12,12 +12,16 @@ function savedIntroDone(bridge) {
   return saved.length ? saved.at(-1).args.settings.intro === 'done' : undefined;
 }
 
+/** The intro's height, without its opening animation's scale. */
+const heightOf = (wizard) => wizard.evaluate((element) => element.offsetHeight);
+
 test('the intro walks through account, mail app and shortcuts', async ({ app }) => {
   const page = app.main;
   const wizard = intro(page);
   await expect(wizard.getByRole('heading', { name: 'Add your mail account' })).toBeVisible({ timeout: 30_000 });
   await expect(wizard.getByRole('img', { name: 'Step 1 of 3' })).toBeVisible();
   await shoot(page, 'intro-account');
+  const height = await heightOf(wizard);
   // Skip's text lines up with the step's left edge, the buttons sit at the bottom.
   const textLeft = await wizard.getByRole('button', { name: 'Skip' }).evaluate((button) => {
     const range = document.createRange();
@@ -48,6 +52,8 @@ test('the intro walks through account, mail app and shortcuts', async ({ app }) 
   await expect(wizard.getByText('Hermod can open mail links, but is not the default yet.')).toBeVisible();
   await expect(wizard.getByRole('button', { name: 'Set as default' })).toBeEnabled();
   await shoot(page, 'intro-mail-app');
+  // Every step is as tall as the first: the dialog does not jump.
+  expect(await heightOf(wizard)).toBe(height);
 
   await wizard.getByRole('button', { name: 'Back' }).click();
   await expect(wizard.getByRole('heading', { name: 'Add your mail account' })).toBeVisible();
@@ -61,6 +67,12 @@ test('the intro walks through account, mail app and shortcuts', async ({ app }) 
   await expect(wizard).toContainText('Once you have an account');
   await expect(wizard.getByRole('button', { name: 'Done' })).toBeFocused();
   await shoot(page, 'intro-shortcuts');
+  expect(await heightOf(wizard)).toBe(height);
+  // Tab goes round the buttons shown, never to those of the other steps.
+  await page.keyboard.press('Tab');
+  await expect(wizard.getByRole('button', { name: 'Back' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(wizard.getByRole('button', { name: 'Done' })).toBeFocused();
   expect(savedIntroDone(app.bridge)).toBeUndefined();
   await wizard.getByRole('button', { name: 'Done' }).click();
   await expect(wizard).toBeHidden();

@@ -26,6 +26,7 @@ mod reply;
 mod sanitize;
 mod security;
 mod smime;
+mod tables;
 
 use mail_parser::{Message, MessageParser, MessagePart};
 
@@ -49,8 +50,8 @@ pub use markdown::{markdown_source, render_markdown};
 pub use mbox::{MboxFlags, MboxMessage, MboxReader, asctime, mbox_flags, write_mbox_message};
 pub use pgp::{encrypted_body, has_from_line, signable_body, signed_body, to_crlf};
 pub use protected::{
-    HeaderProtection, OBSCURED_SUBJECT, ProtectedHeaders, payload_of, protected_body,
-    protected_headers,
+    HeaderProtection, OBSCURED_SUBJECT, ProtectedHeaders, older_protected_subject, payload_of,
+    protected_body, protected_headers,
 };
 pub use remote_images::{MAX_REMOTE_IMAGES, fill_remote_images};
 pub use reply::{

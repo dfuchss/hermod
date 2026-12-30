@@ -344,7 +344,7 @@ impl<C: Connector> Engine<C> {
         }
         self.require_verified(&found, allow_unverified).await?;
         match action {
-            CancelAction::Remove => self.delete_event(stored.event.id).await,
+            CancelAction::Remove => self.remove_event(stored.event.id, true).await,
             CancelAction::MarkCancelled => {
                 let cancelled = imip::mark_cancelled(&stored.object);
                 self.save_event(stored.calendar.id, Some(stored.event.id), cancelled)
@@ -379,14 +379,8 @@ impl<C: Connector> Engine<C> {
             return Err(refused("the event was updated after this reply"));
         }
         self.require_verified(&found, allow_unverified).await?;
-        let occurrence = imip::occurrence_id(reply);
-        let updated = imip::apply_answer(
-            &stored.object,
-            &replier.0.email,
-            replier.1,
-            occurrence.as_ref(),
-        )
-        .ok_or_else(|| refused("the replying attendee is not invited to the event"))?;
+        let updated = imip::apply_answer(&stored.object, reply, &replier.0.email, replier.1)
+            .ok_or_else(|| refused("the replying attendee is not invited to the event"))?;
         self.save_event(stored.calendar.id, Some(stored.event.id), updated)
             .await
             .map(|_| ())

@@ -25,8 +25,8 @@ use hermod_protocol::{
 };
 use tauri::{AppHandle, Manager, State};
 
-/// Name and version of the app, for the UI header, and the system's regional format for its
-/// dates. The version is the workspace version, which is also the bundle version
+/// Name and version of the app, for the UI header, the system's regional format for its dates,
+/// and the system's time zone for new events. The version is the workspace version, which is also the bundle version
 /// (`tauri.conf.json` has no `version`).
 #[tauri::command]
 pub(crate) fn app_info() -> AppInfo {
@@ -34,6 +34,7 @@ pub(crate) fn app_info() -> AppInfo {
         name: "Hermod".to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         regional: crate::regional::regional_format(),
+        time_zone: crate::regional::time_zone(),
     }
 }
 
@@ -62,6 +63,21 @@ pub(crate) async fn add_account(
     let added = mail::add_account(&state.engine, &state.passwords, account).await?;
     watch_later(app.clone(), added.account.id.clone());
     Ok(added)
+}
+
+/// Tries the logins of a mail account as edited; nothing is saved. Returns what failed, if
+/// anything did.
+#[tauri::command]
+pub(crate) async fn check_account_edit(
+    state: State<'_, AppState>,
+    account: NewAccount,
+) -> CommandResult<Option<LoginFailure>> {
+    Box::pin(mail::check_account_edit(
+        &state.engine,
+        &state.passwords,
+        &account,
+    ))
+    .await
 }
 
 /// Changes the settings of a mail account (its id stays); it reconnects with them.

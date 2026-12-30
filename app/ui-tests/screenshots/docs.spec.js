@@ -157,6 +157,7 @@ test.describe('add an account', () => {
     const form = dialog(page);
     await expect(form).toBeVisible({ timeout: 30_000 });
     await expect(form.getByLabel('Server', { exact: true }).first()).toHaveValue(/fjordmail/, { timeout: 30_000 });
+    await expect(form.getByLabel('Your name')).toHaveValue('Robin Vale');
     await capture(page, 'add-account');
   });
 });

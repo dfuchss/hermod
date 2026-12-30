@@ -136,7 +136,7 @@ impl<C: Connector> Engine<C> {
         Ok(checked.security)
     }
 
-    /// The encrypted subject (RFC 9788) of the message `raw`, whose outer subject is `[...]`,
+    /// The encrypted subject of the message `raw`, whose outer subject is only a placeholder,
     /// for the compose form of an answer: decrypted without asking for the passphrase (the
     /// user just read it) and kept in memory only, like the rest of the plaintext.
     pub(crate) async fn encrypted_subject(
@@ -145,7 +145,7 @@ impl<C: Connector> Engine<C> {
         config: &AccountConfig,
     ) -> Option<String> {
         let outer = hermod_mime::envelope_of(raw).subject;
-        if outer.as_deref().map(str::trim) != Some(hermod_mime::OBSCURED_SUBJECT) {
+        if !outer.is_some_and(|subject| hermod_protocol::is_obscured_subject(&subject)) {
             return None;
         }
         let checked = self
@@ -155,7 +155,10 @@ impl<C: Connector> Engine<C> {
         if checked.security.encryption != EncryptionSummary::Decrypted {
             return None;
         }
-        checked.protected?.envelope.subject
+        match checked.protected {
+            Some(protected) => protected.envelope.subject,
+            None => older_subject(&checked),
+        }
     }
 
     async fn unwrap_for_reader(
@@ -438,26 +441,52 @@ async fn display(content: Vec<u8>) -> Result<hermod_mime::DisplayMessage, Error>
         .map_err(|error| Error::StoreTask(error.to_string()))
 }
 
+/// The subject in the decrypted content of `checked` in the format from before RFC 9788.
+fn older_subject(checked: &Checked) -> Option<String> {
+    if checked.security.encryption != EncryptionSummary::Decrypted {
+        return None;
+    }
+    let content = checked.content.as_deref()?;
+    hermod_mime::older_protected_subject(&hermod_mime::payload_of(content))
+}
+
 /// Shows the protected headers of `checked` in `shown` (the outer message prepared for the
 /// reader) instead of the outer ones and says how they differ. On a `From` mismatch the outer
 /// `From` stays (RFC 9788, 4.4): the signature verdict and the server's checks are about it.
+/// Of mail in the older format only the subject is shown, in place of a placeholder.
 pub(crate) fn apply_protected_headers(
     shown: &mut hermod_mime::DisplayMessage,
     checked: &Checked,
     outer_senders: &[String],
 ) -> Option<HeaderProtectionSummary> {
-    let protected = checked.protected.as_ref()?;
+    let signed = checked
+        .security
+        .signature
+        .as_ref()
+        .is_some_and(|signature| signature.valid);
+    let obscured = shown
+        .headers
+        .subject
+        .as_deref()
+        .is_some_and(hermod_protocol::is_obscured_subject);
+    let Some(protected) = checked.protected.as_ref() else {
+        if !obscured {
+            return None;
+        }
+        shown.headers.subject = Some(older_subject(checked)?);
+        return Some(HeaderProtectionSummary {
+            encrypted: true,
+            signed,
+            ..HeaderProtectionSummary::default()
+        });
+    };
     let decrypted = checked.security.encryption == EncryptionSummary::Decrypted;
     let encrypted = decrypted && protected.protection == hermod_mime::HeaderProtection::Cipher;
     let inner = &protected.envelope;
     let outer = shown.headers.clone();
     let mut summary = HeaderProtectionSummary {
         encrypted,
-        signed: checked
-            .security
-            .signature
-            .as_ref()
-            .is_some_and(|signature| signature.valid),
+        signed,
         from_mismatch: None,
         changed: Vec::new(),
     };
@@ -469,7 +498,6 @@ pub(crate) fn apply_protected_headers(
             protected: inner.from.clone().unwrap_or_default(),
         });
     }
-    let obscured = outer.subject.as_deref() == Some(hermod_mime::OBSCURED_SUBJECT);
     let fields = [
         (
             "Subject",

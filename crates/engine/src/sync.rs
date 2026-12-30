@@ -171,6 +171,9 @@ pub(crate) struct MailboxSync {
     counts: SyncCounts,
     /// The flags of the new messages by UID.
     new: BTreeMap<Uid, Flags>,
+    /// The modseqs of the new messages above the mailbox's (they arrived or changed after it
+    /// was opened): the recorded state says nothing about those.
+    new_modseqs: HashMap<Uid, ModSeq>,
     /// The batches still to download, newest first: new messages, then stored bodies.
     batches: VecDeque<Batch>,
     /// The new messages stored by their header, with their reported sizes and why.
@@ -223,7 +226,10 @@ pub(crate) async fn begin_mailbox(
     let local = store
         .run(move |store| store.message_flags(mailbox_id))
         .await?;
-    let changes = detect_changes(session, &status, &state, &local).await?;
+    let mut changes = detect_changes(session, &status, &state, &local).await?;
+    changes
+        .new_modseqs
+        .retain(|_, modseq| Some(*modseq) > status.highest_modseq);
     let target = Target {
         id: mailbox_id,
         // Mail the server filed as spam does not change anyone's Autocrypt state.
@@ -255,6 +261,7 @@ pub(crate) async fn begin_mailbox(
         previous_sync: state.last_synced_at,
         counts: changes.counts(reset),
         new: changes.new,
+        new_modseqs: changes.new_modseqs,
         batches,
         headers,
         reopen: false,
@@ -483,6 +490,10 @@ pub(crate) async fn download_batch(
         .iter()
         .filter_map(|(raw, _, _)| Some((raw.uid, sync.new.get(&raw.uid)?.clone())))
         .collect();
+    let modseqs: Vec<(Uid, ModSeq)> = flags
+        .keys()
+        .filter_map(|uid| Some((*uid, *sync.new_modseqs.get(uid)?)))
+        .collect();
     let prepared = tokio::task::spawn_blocking(move || {
         fetched
             .into_iter()
@@ -493,7 +504,7 @@ pub(crate) async fn download_batch(
     })
     .await
     .map_err(|error| Error::StoreTask(error.to_string()))?;
-    store_prepared(store, sync.target, prepared).await?;
+    store_prepared(store, sync.target, prepared, modseqs).await?;
     Ok(Vec::new())
 }
 
@@ -775,11 +786,13 @@ async fn apply_changes(
         .await
 }
 
-/// Stores a downloaded batch.
+/// Stores a downloaded batch, with the `modseqs` its flags were seen at where the mailbox's
+/// recorded one is lower: a flag the user sets then is no conflict with what they see.
 async fn store_prepared(
     store: &StoreHandle,
     target: Target,
     prepared: Vec<PreparedMessage>,
+    modseqs: Vec<(Uid, ModSeq)>,
 ) -> Result<(), Error> {
     let Target {
         id: mailbox_id,
@@ -812,6 +825,9 @@ async fn store_prepared(
                     .collect();
                 let sizes: Vec<u64> = partial.iter().map(|(_, size)| *size).collect();
                 store.insert_headers_only(mailbox_id, &messages, &sizes, manual)?;
+            }
+            for (uid, modseq) in modseqs {
+                store.record_seen_modseq(mailbox_id, uid, modseq)?;
             }
             if autocrypt {
                 for message in &prepared {

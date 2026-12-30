@@ -1051,6 +1051,56 @@ async fn an_encrypted_subject_is_hidden_outside_and_never_indexed() {
     setup.engine.shutdown().await;
 }
 
+/// Thunderbird before 150 marks the encrypted headers only in the format from before RFC 9788
+/// and writes `...` outside.
+#[tokio::test]
+async fn an_encrypted_subject_in_the_older_format_is_shown_and_answered() {
+    let Some(setup) = Setup::new().await else {
+        return;
+    };
+    let message = |marker: &str, outer_subject: &str| {
+        let entity = format!(
+            "Subject: Merger plans\r\nFrom: <{BOB}>\r\nTo: <{ME}>\r\n\
+             Content-Type: text/plain; charset=utf-8{marker}\r\n\r\nHello\r\n"
+        );
+        let armored = setup.home.gpg(
+            &[
+                "--trust-model",
+                "always",
+                "--armor",
+                "--recipient",
+                ME,
+                "--encrypt",
+            ],
+            entity.as_bytes(),
+        );
+        let encrypted = String::from_utf8(hermod_mime::encrypted_body(&armored)).expect("ASCII");
+        format!(
+            "From: <{BOB}>\r\nTo: <{ME}>\r\nSubject: {outer_subject}\r\n\
+             MIME-Version: 1.0\r\n{encrypted}"
+        )
+    };
+    let marker = "; protected-headers=\"v1\"";
+
+    let shown = setup.receive(message(marker, "...").as_bytes()).await;
+    assert_eq!(shown.subject.as_deref(), Some("Merger plans"));
+    assert!(shown.header_protection.expect("protected").encrypted);
+    let reply = setup
+        .engine
+        .reply_draft(MessageId(shown.id), hermod_mime::ReplyKind::Reply)
+        .await
+        .expect("reply draft");
+    assert_eq!(reply.subject, "Re: Merger plans");
+
+    // A readable outer subject stays, and so does the placeholder without the marker.
+    let shown = setup.receive(message(marker, "Lunch").as_bytes()).await;
+    assert_eq!(shown.subject.as_deref(), Some("Lunch"));
+    assert_eq!(shown.header_protection, None);
+    let shown = setup.receive(message("", "...").as_bytes()).await;
+    assert_eq!(shown.subject.as_deref(), Some("..."));
+    setup.engine.shutdown().await;
+}
+
 /// `raw` with the value of its first (outer) `name` header field replaced.
 fn outer_header(raw: &str, name: &str, value: &str) -> String {
     let prefix = format!("{name}: ");

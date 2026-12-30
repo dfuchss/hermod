@@ -100,6 +100,7 @@
     "allow-open-message-window",
     "allow-discard-draft",
     "allow-list-drafts",
+    "allow-check-account-edit",
     "allow-update-account",
     "allow-general-settings",
     "allow-set-general-settings",

@@ -79,6 +79,7 @@ mod shortcuts;
 mod sidebar;
 mod sidebar_split;
 mod signatures;
+mod slot_drag;
 mod split;
 mod state;
 mod status;
@@ -354,11 +355,25 @@ fn mount_once(mounted: &Cell<bool>) {
     }
 }
 
+/// Names Windows on the root element, for the scrollbars in the style sheet.
+fn mark_platform() {
+    let root = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.document_element());
+    if keys::is_windows()
+        && let Some(root) = root
+        && let Err(error) = root.set_attribute("data-platform", "windows")
+    {
+        web_sys::console::error_1(&error);
+    }
+}
+
 fn main() {
     // A panic ends the wasm instance with "unreachable"; say why in the console.
     std::panic::set_hook(Box::new(|panic| {
         web_sys::console::error_1(&format!("Hermod UI panicked: {panic}").into());
     }));
+    mark_platform();
     // Every window is its own instance of this module: each one asks for the system's regional
     // format before its first render, so no date is written in the web view's own locale. A
     // backend that does not answer in time gets the window with the defaults instead.
@@ -384,7 +399,10 @@ fn main() {
             return;
         }
         match info {
-            Ok(info) => dates::set_regional(&info.regional),
+            Ok(info) => {
+                dates::set_regional(&info.regional);
+                event_fields::set_system_zone(info.time_zone);
+            }
             Err(error) => web_sys::console::error_1(
                 &format!("Hermod UI: no regional format, dates use the defaults: {error}").into(),
             ),

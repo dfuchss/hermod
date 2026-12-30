@@ -99,6 +99,26 @@ const HERMOD_NAMES: [&str; 9] = [
 /// replaces or removes them, and they do not make a folder count as taken.
 const SETTINGS_NAMES: [&str; 4] = ["accounts.toml", LOCATION_FILE, "updater.json", "updates"];
 
+/// What `WebKitGTK` keeps in the platform's data folder on Linux, where Tauri puts the web
+/// view's data and caches: the page's own storage, in use while Hermod runs. The removal of an
+/// old copy there leaves them alone and does not name them as files of others.
+const WEB_VIEW_NAMES: [&str; 14] = [
+    "CacheStorage",
+    "WebKitCache",
+    "applications",
+    "cookies",
+    "databases",
+    "deviceidhashsalts",
+    "hsts-storage.sqlite",
+    "hsts-storage.sqlite-shm",
+    "hsts-storage.sqlite-wal",
+    "itp",
+    "localstorage",
+    "mediakeys",
+    "serviceworkers",
+    "storage",
+];
+
 /// Files the system leaves in folders it shows; a folder with only these counts as empty.
 const SYSTEM_FILES: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
 
@@ -344,7 +364,7 @@ pub struct RemovedCopy {
     /// Hermod's mail data was there and is gone; false: there was none left (or no folder).
     pub data_removed: bool,
     /// A file or folder that is not Hermod's and keeps the folder; None: the folder is gone,
-    /// or only the settings in use keep it.
+    /// or only the settings in use or the web view's data keep it.
     pub kept_for: Option<String>,
 }
 
@@ -402,10 +422,11 @@ fn remove_copy(
     config_file: &Path,
     default_data_dir: &Path,
 ) -> Result<RemovedCopy, Error> {
-    let live_settings = config_file
-        .parent()
-        .is_some_and(|folder| same_folder(folder, previous))
-        || same_folder(default_data_dir, previous);
+    let platform = same_folder(default_data_dir, previous);
+    let live_settings = platform
+        || config_file
+            .parent()
+            .is_some_and(|folder| same_folder(folder, previous));
     let present = names(previous)?;
     // Without a store, Hermod's names may be another program's (its own `index.sqlite`).
     // Only the lock file of them left: a removal that broke off just before the end.
@@ -452,7 +473,8 @@ fn remove_copy(
     }
     let kept_for = left
         .into_iter()
-        .find(|name| !(live_settings && (settings_name(name) || temporary(previous, name))))
+        .filter(|name| !(live_settings && (settings_name(name) || temporary(previous, name))))
+        .find(|name| !(platform && WEB_VIEW_NAMES.iter().any(|own| name == *own)))
         .map(|name| name.to_string_lossy().into_owned());
     Ok(RemovedCopy {
         folder: previous.to_owned(),

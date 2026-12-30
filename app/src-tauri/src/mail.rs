@@ -5,8 +5,8 @@ use crate::error::{CommandError, CommandResult};
 use crate::passwords::SessionPasswords;
 use hermod_engine::{
     AccountConfig, AccountId, ConnectionSecurity, Connector, Engine, FailedDraft, ImapServer,
-    Incoming, MessageId, PopServer, Protection, SendOptions, Sender, SmtpServer, compose_draft,
-    draft_of, secrets, send_options,
+    Incoming, MessageId, PasswordSource, PopServer, Protection, SendOptions, Sender, SmtpServer,
+    compose_draft, draft_of, secrets, send_options,
 };
 use hermod_mime::{Draft, parse_mailboxes};
 use hermod_protocol::{
@@ -209,6 +209,57 @@ pub(crate) async fn check_account_login<C: Connector>(
     Ok(engine.check_login(&account, &new.password).await.err())
 }
 
+/// Tries the logins of the account `new.id` as edited (see [`update_account`]), with the typed
+/// password or, if that is empty, the stored one; nothing is saved. Returns the login that
+/// failed, if one did. An edit that changes nothing about the logins needs no server, nor does
+/// one of an account whose password is not known.
+pub(crate) async fn check_account_edit<C: Connector>(
+    engine: &Engine<C>,
+    passwords: &SessionPasswords,
+    new: &NewAccount,
+) -> CommandResult<Option<LoginFailure>> {
+    let (current, account) = edited_account(engine, new)?;
+    let password = if !new.password.is_empty() {
+        new.password.clone()
+    } else if incoming_login(&current) == incoming_login(&account) && current.smtp == account.smtp {
+        return Ok(None);
+    } else if let Ok(stored) = passwords.password(&account.id) {
+        stored
+    } else {
+        return Ok(None);
+    };
+    Ok(engine.check_login(&account, &password).await.err())
+}
+
+/// The settings of the account `new.id` as they are and as the edit form changes them. Refused
+/// if the password must be typed again first.
+fn edited_account<C: Connector>(
+    engine: &Engine<C>,
+    new: &NewAccount,
+) -> CommandResult<(AccountConfig, AccountConfig)> {
+    let mut account = account_config(new)?;
+    let current = engine
+        .config()
+        .accounts
+        .into_iter()
+        .find(|known| known.id == account.id)
+        .ok_or_else(|| format!("no account {}", account.id))?;
+    keep_unshown_settings(&mut account, &current);
+    if new.password.is_empty() && password_goes_elsewhere(&current, &account) {
+        return Err(PASSWORD_AGAIN.into());
+    }
+    Ok((current, account))
+}
+
+/// Where, how and as whom the account logs in to its incoming server.
+fn incoming_login(account: &AccountConfig) -> (&str, u16, ConnectionSecurity, &str) {
+    let (port, security) = match &account.incoming {
+        Incoming::Imap(server) => (server.port, server.security),
+        Incoming::Pop3(server) => (server.port, server.security),
+    };
+    (account.host(), port, security, account.username())
+}
+
 /// Adds the account to the running engine (which saves the accounts file) and its password to
 /// the keyring (or, without one, for this session).
 pub(crate) async fn add_account<C: Connector>(
@@ -231,17 +282,7 @@ pub(crate) async fn update_account<C: Connector>(
     new: NewAccount,
 ) -> CommandResult<AddedAccount> {
     let _editing = ACCOUNT_EDIT.lock().await;
-    let mut account = account_config(&new)?;
-    let current = engine
-        .config()
-        .accounts
-        .into_iter()
-        .find(|known| known.id == account.id)
-        .ok_or_else(|| format!("no account {}", account.id))?;
-    keep_unshown_settings(&mut account, &current);
-    if new.password.is_empty() && password_goes_elsewhere(&current, &account) {
-        return Err(PASSWORD_AGAIN.into());
-    }
+    let (current, account) = edited_account(engine, &new)?;
     let (keyring_error, backup) = keep_new_password(passwords, &account.id, new.password);
     if let Err(error) = engine.update_account(account.clone()).await {
         // An error after the new settings took effect (the store, watching) leaves them on.
@@ -622,6 +663,64 @@ mod tests {
         let asked = setup.server.checked_logins().len();
         assert!(check().await.is_err());
         assert_eq!(setup.server.checked_logins().len(), asked);
+        setup.engine.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn checking_an_edit_tries_the_changed_login_and_saves_nothing() {
+        let setup = Setup::new();
+        setup.add(account_named("edit-check")).await.unwrap();
+        let id = account_id("edit-check").unwrap();
+        let before = setup.engine.config();
+        let stored = NewAccount {
+            password: String::new(),
+            ..account_named("edit-check")
+        };
+        let check = |edited: NewAccount| {
+            let setup = &setup;
+            async move { check_account_edit(&setup.engine, &setup.passwords, &edited).await }
+        };
+        setup.server.require_imap_password("another");
+
+        // Nothing about the logins changes: no server is asked.
+        let renamed = NewAccount {
+            display_name: "Me".to_owned(),
+            ..stored.clone()
+        };
+        assert_eq!(check(renamed).await.unwrap(), None);
+        assert_eq!(setup.server.checked_logins().len(), 0);
+
+        // The stored password is tried with the new port, a typed one always.
+        let other_port = NewAccount {
+            port: 1143,
+            ..stored.clone()
+        };
+        let failure = check(other_port).await.unwrap().expect("refused");
+        assert_eq!(failure.server, LoginServer::Incoming);
+        assert!(failure.refused);
+        let typed = |password: &str| NewAccount {
+            password: password.to_owned(),
+            ..stored.clone()
+        };
+        assert!(check(typed("mistyped")).await.unwrap().is_some());
+        assert_eq!(check(typed("another")).await.unwrap(), None);
+
+        // The stored password never goes to a new server, not even for the check.
+        let asked = setup.server.checked_logins().len();
+        let other_host = NewAccount {
+            host: "imap.other.example".to_owned(),
+            ..stored.clone()
+        };
+        let error = check(other_host).await.unwrap_err();
+        assert!(error.contains("Type the password again"), "{error}");
+        assert_eq!(setup.server.checked_logins().len(), asked);
+
+        assert_eq!(setup.engine.config().accounts, before.accounts);
+        assert_eq!(
+            secrets::load_password(&id).unwrap().as_deref(),
+            Some("secret")
+        );
+        assert_eq!(setup.passwords.typed(&id).as_deref(), Some("secret"));
         setup.engine.shutdown().await;
     }
 

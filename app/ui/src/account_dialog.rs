@@ -16,7 +16,8 @@ use crate::key_setup::KeySetup;
 use crate::state::{NoticeKind, Ui};
 use crate::technical_text::technical_text;
 use hermod_protocol::{
-    AddedAccount, Discovery, FoundDav, LoginFailure, LoginServer, NewAccount, PopOptions,
+    AccountSummary, AddedAccount, Discovery, FoundDav, LoginFailure, LoginServer, NewAccount,
+    PopOptions,
 };
 use leptos::prelude::*;
 use leptos_icons::Icon;
@@ -73,7 +74,7 @@ impl PopChoices {
     }
 
     /// Tracks every choice.
-    fn track(self) {
+    pub(crate) fn track(self) {
         self.pop3.track();
         self.leave_on_server.track();
         self.delete_after.track();
@@ -246,8 +247,9 @@ fn list_added(ui: Ui, added: AddedAccount) {
     ui.accounts.update(|accounts| accounts.push(added.account));
 }
 
-/// What to tell the user about a failed login: which server it was and what to check.
-fn login_failure_text(failure: &LoginFailure) -> String {
+/// What to tell the user about a failed login: which server it was, what to check and the
+/// `outcome` (what was not done).
+pub(crate) fn login_failure_text(failure: &LoginFailure, outcome: &str) -> String {
     let server = match failure.server {
         LoginServer::Incoming => "incoming mail server",
         LoginServer::Sending => "sending server (SMTP)",
@@ -274,12 +276,23 @@ fn login_failure_text(failure: &LoginFailure) -> String {
             sentence(failure.reason.trim())
         ),
     };
-    format!("{problem} The account was not added.")
+    format!("{problem} {outcome}")
+}
+
+/// The user's name as the first account that has one sends it; empty without such an account.
+fn own_name(accounts: &[AccountSummary]) -> String {
+    accounts
+        .iter()
+        .filter_map(|account| account.sender_name.as_deref())
+        .map(str::trim)
+        .find(|name| !name.is_empty())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// The form's error, scrolled to where the user sees it.
 #[component]
-fn FormError(error: RwSignal<Option<String>>) -> impl IntoView {
+pub(crate) fn FormError(error: RwSignal<Option<String>>) -> impl IntoView {
     move || {
         error.get().map(|message| {
             let line = NodeRef::<leptos::html::P>::new();
@@ -306,7 +319,10 @@ fn AccountForm(
     let prefill = discovery
         .as_ref()
         .map_or_else(|| Prefill::manual(&address.get_untracked()), Prefill::found);
-    let fields = Fields::new(&prefill);
+    let fields = Fields::new(
+        &prefill,
+        ui.accounts.with_untracked(|known| own_name(known)),
+    );
     let pop = PopChoices::new(prefill.pop3);
     let password = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
@@ -378,7 +394,7 @@ fn AccountForm(
                     Ok(None) => None,
                     Ok(Some(failure)) => {
                         let _ = failed.try_set(Some(account.clone()));
-                        Some(login_failure_text(&failure))
+                        Some(login_failure_text(&failure, "The account was not added."))
                     }
                     Err(message) => Some(message),
                 };
@@ -474,7 +490,7 @@ pub(crate) struct Fields {
 }
 
 impl Fields {
-    fn new(prefill: &Prefill) -> Self {
+    fn new(prefill: &Prefill, display_name: String) -> Self {
         Self {
             id: RwSignal::new(prefill.id.clone()),
             host: RwSignal::new(prefill.host.clone()),
@@ -482,7 +498,7 @@ impl Fields {
             port: RwSignal::new(prefill.port.to_string()),
             username: RwSignal::new(prefill.username.clone()),
             email: RwSignal::new(prefill.email.clone()),
-            display_name: RwSignal::new(String::new()),
+            display_name: RwSignal::new(display_name),
             smtp_host: RwSignal::new(prefill.smtp_host.clone()),
             smtp_starttls: RwSignal::new(prefill.smtp_starttls),
             smtp_port: RwSignal::new(prefill.smtp_port.to_string()),
@@ -508,7 +524,7 @@ impl Fields {
     }
 
     /// Tracks every field.
-    fn track(self) {
+    pub(crate) fn track(self) {
         for text in [
             self.id,
             self.host,
@@ -786,11 +802,12 @@ mod tests {
     #[test]
     fn a_failed_login_names_the_server_and_what_to_check() {
         let text = |server, refused, reason: &str| {
-            login_failure_text(&LoginFailure {
+            let failure = LoginFailure {
                 server,
                 refused,
                 reason: reason.to_owned(),
-            })
+            };
+            login_failure_text(&failure, "The account was not added.")
         };
         let refused = text(
             LoginServer::Incoming,
@@ -813,6 +830,25 @@ mod tests {
             "The login to the sending server (SMTP) failed. The server is closing. The account \
              was not added."
         );
+    }
+
+    #[test]
+    fn a_new_account_takes_the_name_of_the_first_account_that_has_one() {
+        let account = |sender_name: Option<&str>| AccountSummary {
+            id: "Work".to_owned(),
+            username: String::new(),
+            host: String::new(),
+            sender: None,
+            sender_name: sender_name.map(str::to_owned),
+            pop3: false,
+            insecure_local_test: false,
+            identities: Vec::new(),
+            signatures: Vec::new(),
+            signature_position: hermod_protocol::SignaturePosition::default(),
+        };
+        let accounts = [None, Some(" "), Some("Ada Lovelace"), Some("A. L.")].map(account);
+        assert_eq!(own_name(&accounts), "Ada Lovelace");
+        assert_eq!(own_name(&[]), "");
     }
 
     #[test]

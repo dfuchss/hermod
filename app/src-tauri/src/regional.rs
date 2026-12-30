@@ -23,6 +23,16 @@ pub(crate) fn regional_format() -> RegionalFormat {
     FORMAT.get_or_init(read).clone()
 }
 
+/// The IANA name of the system's time zone as the user set it: `WebKitGTK` may name another
+/// zone with the same rules (`Arctic/Longyearbyen` for `Europe/Berlin`). None if `TZ` sets
+/// another one for Hermod, which the web view follows, or the system does not tell.
+pub(crate) fn time_zone() -> Option<String> {
+    if std::env::var_os("TZ").is_some() {
+        return None;
+    }
+    iana_time_zone::get_timezone().ok()
+}
+
 /// The clock of the regional format, for texts written outside the web view (notifications).
 pub(crate) fn clock() -> HourCycle {
     clock_of(&regional_format())

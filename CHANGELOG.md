@@ -7,15 +7,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-30
+
 ### Added
 
 - Windows: Settings → General → Desktop integration adds Hermod to the Start menu and registers it for `mailto:` links, and removes both again; then it opens the Windows settings to make Hermod the default
 - macOS and Linux: **Set as default** makes Hermod the app for `mailto:` links
+- Markdown tables have borders, a header and aligned columns, in your own mail in the reader and in the HTML version sent; wide ones scroll
+- Dragging over free time in the week view creates an event for that time
+- Adding another account fills in **Your name** from the first one
 
 ### Changed
 
 - The intro step for mail links does the work itself instead of listing instructions
 - Linux: the app menu entry is now under Settings → General → Desktop integration; existing entries keep working
+- The text view of HTML mails no longer draws borders around tables, which left empty boxes and stray lines from layout tables
+- Encrypted mail also marks its subject in the older format, so Thunderbird can show it, and Hermod shows the encrypted subject of mail that has only that format
+
+### Fixed
+
+- Ctrl+A (⌘A) selects the messages in the list or the text of the open message, no longer the whole window
+- The empty calendar shows the normal pointer instead of the one for copying
+- Editing a mail account tests a changed login before anything is saved, like **Add account** does; **Save without checking** saves it anyway
+- Invitation mail goes out at once even if the server fails on another calendar change
+- A reply to one occurrence of a repeating event counts for that occurrence also if the two calendars write its time in different time zones
+- Keeping your version of a contact after a failed move to another address book no longer overwrites what others changed in fields you did not edit
+- A flag set on mail that arrived while its folder was being synced no longer disappears until the next sync
+- Changes to a message moved into a folder that was never synced can no longer reach another message if the server renumbers that folder
+- Removing a cancelled invitation no longer makes a calendar server such as Nextcloud send the organizer a decline
+- Exported and saved mail no longer has the `Authentication-Results: import.hermod.invalid` line Hermod adds at import
+- Choosing **Calendar server** for invitations warns when that server does not send any
+- Linux: new events get the time zone set on the computer, not another one with the same rules (such as Arctic/Longyearbyen for Europe/Berlin)
+- Attendees and recipients whose name only repeats their address are entered without a name
+- Linux: **Remove old copy** no longer names the web view's data, which stays in the default folder, as files of others
+- The intro keeps its height from step to step
+- Windows: scrollbars are slim and stay inside the rounded corners of dialogs, menus and text fields
+
+### Security
+
+- Updated html2text, which makes the text view of HTML mails, to its security release 0.17.5
 
 ## [0.2.2] - 2026-12-28
 
@@ -172,7 +202,8 @@ First release, a beta: Hermod is used every day by its author, but expect rough 
 - Release builds update themselves from GitHub Releases, checked against `SHA256SUMS`; the automatic check can be switched off
 - Light and dark theme; every option in the Settings screen
 
-[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/dfuchss/hermod/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/dfuchss/hermod/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/dfuchss/hermod/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/dfuchss/hermod/compare/v0.1.3...v0.2.0

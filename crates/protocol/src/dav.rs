@@ -48,6 +48,10 @@ pub struct DavAccountSummary {
     /// Who sends invitations and answers for its calendars.
     #[serde(default)]
     pub invitations_by: InvitationsBy,
+    /// Whether its server sends invitations itself, as the last sync found out; None: not
+    /// known yet.
+    #[serde(default)]
+    pub server_schedules: Option<bool>,
     /// Every address book and calendar the server listed (for the kinds the account syncs),
     /// synced or not, so that one switched off can be switched on again.
     #[serde(default)]

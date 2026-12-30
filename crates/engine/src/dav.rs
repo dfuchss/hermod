@@ -166,13 +166,14 @@ impl<C: Connector> Engine<C> {
         let mut summaries = Vec::with_capacity(accounts.len());
         for account in accounts {
             let config = account.clone();
-            let (books, calendars, mut collections) = self
+            let (books, calendars, mut collections, scheduling) = self
                 .store
                 .run(move |store| {
                     Ok((
                         store.address_books(&config.id)?,
                         store.calendars(&config.id)?,
                         dav_collections::collections(store, &config)?,
+                        store.scheduling(&config.id)?,
                     ))
                 })
                 .await?;
@@ -200,6 +201,7 @@ impl<C: Connector> Engine<C> {
                     .collect(),
                 insecure_local_test: account.insecure_plain_loopback,
                 invitations_by: account.invitations_by,
+                server_schedules: scheduling.map(|found| found.server),
                 collections,
             });
         }
@@ -248,8 +250,9 @@ impl<C: Connector> Engine<C> {
             .await;
     }
 
-    /// Like [`Self::nudge_dav`]; once that replay is done, the mail account `sending` sends
-    /// its outbox, where the replay put the invitation mail of the changes the server took.
+    /// Like [`Self::nudge_dav`]; once that replay ended, the mail account `sending` sends its
+    /// outbox, where the replay put the invitation mail of the changes the server took (also if
+    /// it failed on another one).
     /// Without waiting; a paused or stopped actor is skipped (its next run sends the mail).
     pub(crate) async fn nudge_dav_then_outbox(&self, account: &AccountId, sending: &AccountId) {
         self.reminders.calendars_changed();
@@ -258,13 +261,8 @@ impl<C: Connector> Engine<C> {
         tokio::spawn(async move {
             if let Some(dav) = dav {
                 let (reply, response) = oneshot::channel();
-                let sent = dav
-                    .send(DavCommand::Replay { reply: Some(reply) })
-                    .await
-                    .is_ok();
-                if !sent || !matches!(response.await, Ok(Ok(_))) {
-                    return;
-                }
+                let _ = dav.send(DavCommand::Replay { reply: Some(reply) }).await;
+                let _ = response.await;
             }
             if let Some(mail) = mail {
                 let _ = mail.try_send(crate::actor::Command::Replay);

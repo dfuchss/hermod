@@ -96,6 +96,8 @@ struct ServerState {
     /// A message delivered into the target of the next COPY just before it is copied: the
     /// mailbox's name, the bytes and the INTERNALDATE.
     before_next_copy: Option<(String, Vec<u8>, Option<i64>)>,
+    /// A message delivered just before the next flag fetch: the mailbox's name and the bytes.
+    before_next_flag_fetch: Option<(String, Vec<u8>)>,
     /// How many more full messages are sent before downloads break off, and how.
     download_cut: Option<(usize, DownloadCut)>,
     /// What SELECT reports as PERMANENTFLAGS; None sends none (all flags are kept).
@@ -257,6 +259,7 @@ impl FakeServer {
                 refuse_flag_changes: false,
                 break_after: None,
                 before_next_copy: None,
+                before_next_flag_fetch: None,
                 download_cut: None,
                 permanent_flags: None,
                 sent_mail: Vec::new(),
@@ -414,6 +417,12 @@ impl FakeServer {
     /// next COPY copies: another client's mail that comes in between.
     pub fn deliver_before_next_copy(&self, mailbox: &str, raw: &[u8], received: Option<i64>) {
         self.state().before_next_copy = Some((mailbox.to_owned(), raw.to_vec(), received));
+    }
+
+    /// Delivers `raw` into `mailbox` just before the next fetch of flags: mail that arrives
+    /// between a sync's EXAMINE and its FETCH.
+    pub fn deliver_before_next_flag_fetch(&self, mailbox: &str, raw: &[u8]) {
+        self.state().before_next_flag_fetch = Some((mailbox.to_owned(), raw.to_vec()));
     }
 
     /// Breaks the connection before the next COPY reaches the server, so nothing is copied.
@@ -1002,6 +1011,10 @@ impl ImapSession for FakeSession {
         uids: &UidSet,
         changed_since: Option<ModSeq>,
     ) -> Result<FlagFetch, ImapError> {
+        let delivery = self.server.state().before_next_flag_fetch.take();
+        if let Some((mailbox, raw)) = delivery {
+            self.server.deliver(&mailbox, &raw);
+        }
         let since = changed_since.filter(|_| self.uses_modseq());
         if since.is_none() {
             self.server.state().full_flag_listings += 1;

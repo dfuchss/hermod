@@ -35,6 +35,8 @@ keyring-core = { workspace = true, optional = true }
 jiff = { workspace = true, optional = true }
 mail-builder = { workspace = true, optional = true }
 hermod-protocol.workspace = true
+# The system's time zone for new events (src/regional.rs).
+iana-time-zone.workspace = true
 tauri.workspace = true
 tauri-plugin-deep-link.workspace = true
 tauri-plugin-dialog.workspace = true

@@ -17,7 +17,7 @@ use crate::operations::{
 use hermod_core::{Flags, MailboxId, MessageId, ModSeq, Uid, UidValidity};
 use hermod_imap::{ChangeDetection, FlagAction, ImapSession, MailboxStatus, MessageSize, UidSet};
 use hermod_protocol::EngineEvent;
-use hermod_store::{NextOperation, QueuedOperation, Store};
+use hermod_store::{NextOperation, QueuedOperation, Store, SyncState};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// At most this many messages go into one command.
@@ -573,6 +573,13 @@ async fn replay_move<C: Connector>(
     destination: MailboxId,
 ) -> Result<(), Error> {
     let destination_name = destination_name(context, destination).await?;
+    if session.capabilities().supports_uidplus()
+        && !note_uid_validity(session, context, live, destination, &destination_name).await?
+    {
+        // The source is gone or renumbered: as in `move_by_copy`.
+        let messages = live.iter().filter_map(|step| step.message()).collect();
+        return remove_messages(context, messages).await;
+    }
     if !session.capabilities().supports_move() {
         return move_by_copy(session, context, live, destination, &destination_name).await;
     }
@@ -583,6 +590,41 @@ async fn replay_move<C: Connector>(
         .into_iter()
         .collect();
     record_moves(context, live, &mapping, true).await
+}
+
+/// The moved messages are stored under the UIDs the server gives them in the destination, which
+/// mean nothing without its UIDVALIDITY: if none is known (it was never synced), it is recorded
+/// first, so that a change of the messages or the first sync notices if the destination was
+/// renumbered since. Leaves the source selected; false if that is gone or renumbered.
+async fn note_uid_validity<C: Connector>(
+    session: &mut C::Session,
+    context: &ActorContext<C>,
+    live: &[&Step],
+    destination: MailboxId,
+    destination_name: &str,
+) -> Result<bool, Error> {
+    let state = context
+        .store
+        .run(move |store| store.sync_state(destination))
+        .await?;
+    if state.uid_validity.is_some() {
+        return Ok(true);
+    }
+    let noted = SyncState {
+        uid_validity: session.examine(destination_name, None).await?.uid_validity,
+        ..state
+    };
+    context
+        .store
+        .run(move |store| store.record_sync_state(destination, &noted))
+        .await?;
+    let Some(target) = live.first().and_then(|step| step.target.clone()) else {
+        return Ok(false);
+    };
+    let Some(source) = mailbox_name(context, target.mailbox).await? else {
+        return Ok(false);
+    };
+    select_source(session, &source, target.uid_validity).await
 }
 
 /// A move without MOVE: COPY once (see [`copy_once`]), then `\Deleted` and expunge. The
