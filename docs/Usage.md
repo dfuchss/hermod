@@ -223,7 +223,7 @@ Press `?` in the main window, or choose Help → Keyboard shortcuts, for the lis
 |---|---|
 | `J` / `↓`, `K` / `↑` | Next, previous message |
 | `⇧J`, `⇧K` | Extend the selection |
-| `⌘A` (Ctrl+A) | Select all |
+| `⌘A` (Ctrl+A) | Select all messages in the list, or the text of the open message |
 | `Esc` | Clear the selection; close Calendar, Contacts or Settings |
 | `E` | Archive |
 | `!` | Junk, or not junk in Junk |

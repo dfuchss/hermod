@@ -94,7 +94,7 @@ const NAVIGATION: [Shortcut; 5] = [
     Shortcut {
         keys: &[],
         shown: &["Mod+A"],
-        description: "Select all",
+        description: "Select all messages, or the text of the open one",
         command: Command::List,
     },
     Shortcut {
@@ -347,6 +347,25 @@ fn command_letter(ui: Ui, event: &web_sys::KeyboardEvent) -> bool {
     true
 }
 
+/// ⌘A (Ctrl+A elsewhere) outside a text field and the message list, which selects its rows:
+/// the text of the open message or of the source dialog, never the whole window. True if the
+/// key press was one.
+fn select_message_text(event: &web_sys::KeyboardEvent) -> bool {
+    let held = event.meta_key() || event.ctrl_key();
+    if !held || event.alt_key() || !event.key().eq_ignore_ascii_case("a") || keys::is_typing(event)
+    {
+        return false;
+    }
+    event.prevent_default();
+    if keys::dialog_open() {
+        keys::select_text("dialog[open] .source-view");
+    } else if !keys::select_text(".reader pre.body") {
+        // The text in the sandboxed frame is out of reach: there, the next press selects it.
+        keys::focus(".reader iframe.html-body");
+    }
+    true
+}
+
 /// App-wide keys, outside text fields, dialogs and the compose window. ⌘, opens the settings
 /// and ⌘P prints the open message from text fields too, as in other apps; the webview's own
 /// printing (`WebView2` has one) never runs, it would print without the print view.
@@ -367,7 +386,7 @@ pub(crate) fn handle(ui: Ui) {
             event.prevent_default();
             return;
         }
-        if command_letter(ui, &event) {
+        if command_letter(ui, &event) || select_message_text(&event) {
             return;
         }
         if !keys::is_plain_shortcut(&event) {

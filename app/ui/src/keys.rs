@@ -9,7 +9,7 @@ fn target_element(event: &KeyboardEvent) -> Option<Element> {
 }
 
 /// Whether the key goes to a text field (or a select), where letters are typed, not shortcuts.
-fn is_typing(event: &KeyboardEvent) -> bool {
+pub(crate) fn is_typing(event: &KeyboardEvent) -> bool {
     target_element(event).is_some_and(|element| {
         matches!(element.tag_name().as_str(), "INPUT" | "TEXTAREA" | "SELECT")
             || element
@@ -41,6 +41,20 @@ pub(crate) fn is_plain_shortcut(event: &KeyboardEvent) -> bool {
         && !event.alt_key()
         && !is_typing(event)
         && !dialog_open()
+}
+
+/// Selects the text of the element; false if there is none.
+pub(crate) fn select_text(selector: &str) -> bool {
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let element = window
+        .document()
+        .and_then(|document| document.query_selector(selector).ok().flatten());
+    let (Some(element), Ok(Some(selection))) = (element, window.get_selection()) else {
+        return false;
+    };
+    selection.select_all_children(&element).is_ok()
 }
 
 /// Whether the key press goes to a focused button or link, which Enter presses.

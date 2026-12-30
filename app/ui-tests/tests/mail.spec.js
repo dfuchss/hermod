@@ -193,6 +193,23 @@ test('own Markdown shows formatted, its source a click away; a forged sender sta
   await expect(as).toHaveCount(0);
 });
 
+test('Ctrl+A selects the text of the open message, or the messages of the list', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await openMessage(page, /revised floor plan/);
+  const selected = () => page.evaluate(() => getSelection().toString().trim());
+  // From the message: its text, nothing around it.
+  await reader(page).locator('pre.body').click({ position: { x: 5, y: 5 } });
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect.poll(selected).toMatch(/^Hi Robin,[^]*larkspur\.example$/);
+  // From the list: its messages, no text.
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await row(page, /revised floor plan/).click();
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect(page.getByText(/\d+ messages selected/).first()).toBeVisible();
+  expect(await selected()).toBe('');
+});
+
 test('sent mail gets no sender-domain check, received mail does', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);
