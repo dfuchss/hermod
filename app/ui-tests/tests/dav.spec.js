@@ -98,6 +98,42 @@ test('calendar: list and week, quick-create, editor, series scope, invitation', 
   expect(app.bridge.callsOf('respond_to_event').at(-1).error).toBeUndefined();
 });
 
+test('calendar week: dragging over free time chooses when the event starts and ends', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.getByRole('button', { name: 'Calendar' }).click();
+  await calendar(page).getByRole('group', { name: 'View' }).getByRole('button', { name: 'Week' }).click();
+  // Saturday is free after 11:00. 44 px an hour.
+  const column = calendar(page).locator('.week-column').nth(5);
+  const choice = column.locator('.week-selection');
+  const editor = dialog(page);
+  const time = (name) => editor.getByRole('textbox', { name }).inputValue();
+  const drag = async (from, to) => {
+    const box = await column.boundingBox();
+    await page.mouse.move(box.x + 30, box.y + from * 44);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 30, box.y + (from + to) * 22, { steps: 4 });
+    await page.mouse.move(box.x + 30, box.y + to * 44, { steps: 4 });
+  };
+  for (const [from, to] of [[12.05, 14.2], [14.2, 12.05]]) {
+    await drag(from, to);
+    await expect(choice).toHaveText(/^12[:.]00.* – 14[:.]15/);
+    if (from < to) await shoot(page, 'calendar-week-drag');
+    await page.mouse.up();
+    await expect(editor.getByRole('textbox', { name: 'Title' })).toBeVisible();
+    await expect(choice).toHaveCount(0);
+    expect(await time('Start time')).toMatch(/^12[:.]00/);
+    expect(await time('End time')).toMatch(/^14[:.]15/);
+    await page.keyboard.press('Escape');
+    await expect(editor).toHaveCount(0);
+  }
+  // A plain click still makes an hour.
+  await column.click({ position: { x: 30, y: 12.6 * 44 } });
+  await expect(editor.getByRole('textbox', { name: 'Title' })).toBeVisible();
+  expect(await time('Start time')).toMatch(/^12[:.]30/);
+  expect(await time('End time')).toMatch(/^13[:.]30/);
+});
+
 test('conflict banner: keep mine, take theirs', async ({ app }) => {
   const page = app.main;
   await waitForInbox(page);

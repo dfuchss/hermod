@@ -30,6 +30,7 @@ use crate::format;
 use crate::icon::Icon;
 use crate::keys;
 use crate::settings::Settings;
+use crate::slot_drag::{DraggedSlot, SlotDrag};
 use crate::state::{Screen, Ui};
 use crate::today::{Today, today};
 use hermod_protocol::{AgendaItem, CalendarView, EventStatus, OccurrenceRef};
@@ -263,9 +264,14 @@ fn create_at(ui: Ui, editor: EventEditor, day: i64, minute: Option<i64>) {
     } else {
         (local_now() / 3_600 + 1) * 3_600
     };
+    create_between(ui, editor, start, start + 3_600);
+}
+
+/// Opens the editor for a new event from `start` to `end`.
+fn create_between(ui: Ui, editor: EventEditor, start: i64, end: i64) {
     let pattern = "%Y-%m-%dT%H:%M";
     let start_text = crate::calendar_time::format_local(start, pattern);
-    let end_text = crate::calendar_time::format_local(start + 3_600, pattern);
+    let end_text = crate::calendar_time::format_local(end, pattern);
     editor.create(ui, &start_text, &end_text);
 }
 
@@ -1199,10 +1205,21 @@ fn WeekColumn(column: Memo<DayColumn>, view: View) -> impl IntoView {
     let editor = expect_context::<EventEditor>();
     let day = Memo::new(move |_| column.with(|column| column.day));
     // A click into the free grid: a new event at that half hour.
+    let drag = SlotDrag::new(HOUR_HEIGHT);
     let quick_create = move |event: leptos::ev::MouseEvent| {
+        if drag.is_ending() {
+            return;
+        }
         let minute = i64::from(event.offset_y()) * 60 / HOUR_HEIGHT;
         let minute = (minute / 30 * 30).clamp(0, 23 * 60);
         create_at(ui, editor, day.get_untracked(), Some(minute));
+    };
+    // A drag over it: a new event for that time.
+    let create_dragged = move |_| {
+        drag.pointer_up(move |start, end| {
+            let midnight = day.get_untracked() * DAY;
+            create_between(ui, editor, midnight + start * 60, midnight + end * 60);
+        });
     };
     let is_today = Memo::new(move |_| day.get() == view.today());
     let now = move || {
@@ -1234,9 +1251,14 @@ fn WeekColumn(column: Memo<DayColumn>, view: View) -> impl IntoView {
         })
     };
     view! {
-        <div class="week-column" class:today=move || is_today.get() on:click=quick_create title="Click to add an event"
+        <div class="week-column" class:today=move || is_today.get() on:click=quick_create
+            on:pointerdown=move |event| drag.pointer_down(&event)
+            on:pointermove=move |event| drag.pointer_move(&event)
+            on:pointerup=create_dragged on:pointercancel=move |_| drag.cancel()
+            title="Click or drag to add an event"
             tabindex="-1" data-day=move || day.get().to_string() data-focus-day=move || day.get().to_string()>
             {change}
+            <DraggedSlot drag />
             <Show when=move || is_today.get()>
                 <div class="week-now" style=now aria-hidden="true" />
             </Show>

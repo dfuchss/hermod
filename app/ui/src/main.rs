@@ -79,6 +79,7 @@ mod shortcuts;
 mod sidebar;
 mod sidebar_split;
 mod signatures;
+mod slot_drag;
 mod split;
 mod state;
 mod status;

@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Windows: Settings → General → Desktop integration adds Hermod to the Start menu and registers it for `mailto:` links, and removes both again; then it opens the Windows settings to make Hermod the default
 - macOS and Linux: **Set as default** makes Hermod the app for `mailto:` links
 - Markdown tables have borders, a header and aligned columns, in your own mail in the reader and in the HTML version sent; wide ones scroll
+- Dragging over free time in the week view creates an event for that time
 - Adding another account fills in **Your name** from the first one
 
 ### Changed
@@ -23,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- Ctrl+A (⌘A) selects the messages in the list or the text of the open message, no longer the whole window
+- The empty calendar shows the normal pointer instead of the one for copying
 - Editing a mail account tests a changed login before anything is saved, like **Add account** does; **Save without checking** saves it anyway
 - Invitation mail goes out at once even if the server fails on another calendar change
 - A reply to one occurrence of a repeating event counts for that occurrence also if the two calendars write its time in different time zones
