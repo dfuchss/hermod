@@ -6,7 +6,8 @@
 //! (to a local test server, set in the accounts file only) is kept while its server stays.
 
 use crate::account_dialog::{
-    Fields, IncomingFields, PasswordAgain, PasswordField, PopChoices, SendingFields,
+    Fields, FormError, IncomingFields, PasswordAgain, PasswordField, PopChoices, SendingFields,
+    login_failure_text,
 };
 use crate::discovery::{ForeignHosts, address_domain, changed_hosts_to_confirm, url_host};
 use crate::icon::Icon;
@@ -15,11 +16,15 @@ use crate::settings::{DialogHeading, FormFooter};
 use crate::state::{NoticeKind, Ui};
 use crate::technical_text::technical_text;
 use hermod_protocol::{
-    AddedAccount, AddedDavAccount, InvitationsBy, NewAccount, NewDavAccount, WAITING_CHANGES,
+    AddedAccount, AddedDavAccount, InvitationsBy, LoginFailure, NewAccount, NewDavAccount,
+    WAITING_CHANGES,
 };
 use leptos::prelude::*;
 
 crate::tauri::commands! {
+    /// Tries the logins of the account as edited, saving nothing; what failed.
+    fn check_account_edit(account: &NewAccount) -> Option<LoginFailure>;
+
     fn update_account(account: &NewAccount) -> AddedAccount;
 
     /// `discard_waiting`: discard the waiting changes of the contacts or calendars switched
@@ -88,6 +93,24 @@ fn confirmation(foreign: Memo<Vec<String>>) -> RwSignal<bool> {
     trusted
 }
 
+/// Tries the logins of the edited account; one that fails is the error, and `failed` keeps the
+/// account, which can be saved all the same.
+async fn check_edit(
+    account: &NewAccount,
+    failed: RwSignal<Option<NewAccount>>,
+) -> Result<(), String> {
+    let checked = check_account_edit(account).await?;
+    // Closed while it was checked: that called the change off.
+    if failed.try_get_untracked().is_none() {
+        return Err("the form was closed".to_owned());
+    }
+    let Some(failure) = checked else {
+        return Ok(());
+    };
+    failed.set(Some(account.clone()));
+    Err(login_failure_text(&failure, "The changes were not saved."))
+}
+
 #[component]
 pub(crate) fn EditAccount(
     form: NewAccount,
@@ -105,7 +128,9 @@ pub(crate) fn EditAccount(
         Memo::new(move |_| changed_hosts_to_confirm(&old_hosts, &fields.hosts(), &domain));
     let trusted = confirmation(foreign);
     let invitations = InvitationCalendar::new();
-    let account_name = form.id.clone();
+    // The account whose login failed last: it can be saved all the same, as it was checked.
+    let failed = RwSignal::new(None::<NewAccount>);
+    let busy = RwSignal::new(false);
     let needed = Signal::derive(move || {
         original
             .with_value(|old| password_goes_elsewhere(old, &fields.hosts(), &fields.usernames()))
@@ -115,9 +140,20 @@ pub(crate) fn EditAccount(
             .iter()
             .any(|account| account.id == form.id && account.insecure_local_test)
     });
-    let blocked = Signal::derive(move || !foreign.with(Vec::is_empty) && !trusted.get());
-    let submit = move |event: leptos::ev::SubmitEvent| {
-        event.prevent_default();
+    let blocked =
+        Signal::derive(move || busy.get() || (!foreign.with(Vec::is_empty) && !trusted.get()));
+    // Only for what was checked: after an edit, the login is tried again first.
+    let may_skip_check = Memo::new(move |_| {
+        fields.track();
+        pop.track();
+        password.track();
+        failed.with(|failed| {
+            failed.is_some() && *failed == fields.account(pop, password.get_untracked()).ok()
+        })
+    });
+    let save = move |unchecked: bool| {
+        error.set(None);
+        failed.set(None);
         let account = match fields.account(pop, password.get_untracked()) {
             Ok(account) => account,
             Err(message) => {
@@ -125,11 +161,24 @@ pub(crate) fn EditAccount(
                 return;
             }
         };
-        let save_calendar = invitations.save(account_name.clone());
+        let save_calendar = invitations.save(original.with_value(|old| old.id.clone()));
+        busy.set(true);
         run_account_change(ui, error, done, "Account saved".to_owned(), async move {
-            update_account(&account).await.map(drop)?;
-            save_calendar.await
+            let saved = async {
+                if !unchecked {
+                    check_edit(&account, failed).await?;
+                }
+                update_account(&account).await.map(drop)?;
+                save_calendar.await
+            }
+            .await;
+            let _ = busy.try_set(false);
+            saved
         });
+    };
+    let submit = move |event: leptos::ev::SubmitEvent| {
+        event.prevent_default();
+        save(false);
     };
     view! {
         <form class="dialog-body form account-form" on:submit=submit>
@@ -142,7 +191,18 @@ pub(crate) fn EditAccount(
             <IncomingFields fields pop password password_needed=needed />
             <SendingFields fields />
             <InvitationCalendarField account=form.id.clone() state=invitations />
-            <FormFooter error done action="Save" disabled=blocked />
+            <FormError error />
+            <div class="dialog-actions">
+                <button type="button" on:click=move |_| done()>"Cancel"</button>
+                <Show when=move || may_skip_check.get()>
+                    <button type="button" disabled=move || blocked.get() on:click=move |_| save(true)>
+                        "Save without checking"
+                    </button>
+                </Show>
+                <button type="submit" class="primary" disabled=move || blocked.get()>
+                    {move || if busy.get() { "Saving…" } else { "Save" }}
+                </button>
+            </div>
         </form>
     }
 }

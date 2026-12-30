@@ -302,6 +302,57 @@ pub(crate) fn recurrence_id_for(
     )
 }
 
+/// Which instance of a series a RECURRENCE-ID names, however it is written.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RecurrenceTime {
+    /// It has a time of day (else it is a date).
+    timed: bool,
+    local: NaiveDateTime,
+    /// The UTC seconds of a time in UTC or in a known zone.
+    instant: Option<i64>,
+}
+
+impl RecurrenceTime {
+    /// Whether both name the same instance: the same instant, whatever zone each is written
+    /// in, else (a date, a floating time, an unknown zone) the same local time.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        self.timed == other.timed
+            && match (self.instant, other.instant) {
+                (Some(mine), Some(theirs)) => mine == theirs,
+                _ => self.local == other.local,
+            }
+    }
+}
+
+/// What the RECURRENCE-ID of `component`, an event of `calendar`, names; None without a
+/// readable one.
+pub(crate) fn recurrence_time(
+    calendar: &ICalendar,
+    component: &ICalendarComponent,
+) -> Option<RecurrenceTime> {
+    let entry = component.property(&ICalendarProperty::RecurrenceId)?;
+    let value = entry.values.first()?.as_partial_date_time()?;
+    let time = value.to_date_time()?;
+    let local = time.date_time;
+    let timed = value.has_time();
+    let instant = if !timed {
+        None
+    } else if let Some(offset) = time.offset {
+        let offset = TimeDelta::seconds(i64::from(offset.local_minus_utc()));
+        Some((local - offset).and_utc().timestamp())
+    } else {
+        let zones = calendar.build_tz_resolver();
+        entry_zone(entry, &zones)
+            .and_then(|zone| in_zone(zone, &local))
+            .map(|time| time.timestamp())
+    };
+    Some(RecurrenceTime {
+        timed,
+        local,
+        instant,
+    })
+}
+
 /// The event occurrences overlapping `window`, by start, and whether there were more than
 /// [`MAX_OCCURRENCES`].
 fn expand(calendar: &ICalendar, window: (i64, i64)) -> (Vec<Occurrence>, bool) {

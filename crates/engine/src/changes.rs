@@ -11,6 +11,8 @@ use std::ops::RangeInclusive;
 pub(crate) struct MailboxChanges {
     /// Messages to download, with their flags.
     pub(crate) new: BTreeMap<Uid, Flags>,
+    /// The modseqs the server reported for them, with those flags.
+    pub(crate) new_modseqs: HashMap<Uid, ModSeq>,
     /// Stored messages whose flags differ on the server.
     pub(crate) flag_updates: Vec<(Uid, Flags)>,
     /// The modseqs the server reported for stored messages, with the flags they have now.
@@ -94,6 +96,7 @@ impl MailboxChanges {
         let MessageFlags { uid, flags, modseq } = message;
         let Some(stored) = local.get(&uid) else {
             self.new.insert(uid, flags);
+            self.new_modseqs.extend(modseq.map(|modseq| (uid, modseq)));
             return;
         };
         self.modseqs.extend(modseq.map(|modseq| (uid, modseq)));

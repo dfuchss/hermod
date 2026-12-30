@@ -73,7 +73,7 @@ impl PopChoices {
     }
 
     /// Tracks every choice.
-    fn track(self) {
+    pub(crate) fn track(self) {
         self.pop3.track();
         self.leave_on_server.track();
         self.delete_after.track();
@@ -246,8 +246,9 @@ fn list_added(ui: Ui, added: AddedAccount) {
     ui.accounts.update(|accounts| accounts.push(added.account));
 }
 
-/// What to tell the user about a failed login: which server it was and what to check.
-fn login_failure_text(failure: &LoginFailure) -> String {
+/// What to tell the user about a failed login: which server it was, what to check and the
+/// `outcome` (what was not done).
+pub(crate) fn login_failure_text(failure: &LoginFailure, outcome: &str) -> String {
     let server = match failure.server {
         LoginServer::Incoming => "incoming mail server",
         LoginServer::Sending => "sending server (SMTP)",
@@ -274,12 +275,12 @@ fn login_failure_text(failure: &LoginFailure) -> String {
             sentence(failure.reason.trim())
         ),
     };
-    format!("{problem} The account was not added.")
+    format!("{problem} {outcome}")
 }
 
 /// The form's error, scrolled to where the user sees it.
 #[component]
-fn FormError(error: RwSignal<Option<String>>) -> impl IntoView {
+pub(crate) fn FormError(error: RwSignal<Option<String>>) -> impl IntoView {
     move || {
         error.get().map(|message| {
             let line = NodeRef::<leptos::html::P>::new();
@@ -378,7 +379,7 @@ fn AccountForm(
                     Ok(None) => None,
                     Ok(Some(failure)) => {
                         let _ = failed.try_set(Some(account.clone()));
-                        Some(login_failure_text(&failure))
+                        Some(login_failure_text(&failure, "The account was not added."))
                     }
                     Err(message) => Some(message),
                 };
@@ -508,7 +509,7 @@ impl Fields {
     }
 
     /// Tracks every field.
-    fn track(self) {
+    pub(crate) fn track(self) {
         for text in [
             self.id,
             self.host,
@@ -786,11 +787,12 @@ mod tests {
     #[test]
     fn a_failed_login_names_the_server_and_what_to_check() {
         let text = |server, refused, reason: &str| {
-            login_failure_text(&LoginFailure {
+            let failure = LoginFailure {
                 server,
                 refused,
                 reason: reason.to_owned(),
-            })
+            };
+            login_failure_text(&failure, "The account was not added.")
         };
         let refused = text(
             LoginServer::Incoming,

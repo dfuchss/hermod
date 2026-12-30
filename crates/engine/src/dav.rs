@@ -248,8 +248,9 @@ impl<C: Connector> Engine<C> {
             .await;
     }
 
-    /// Like [`Self::nudge_dav`]; once that replay is done, the mail account `sending` sends
-    /// its outbox, where the replay put the invitation mail of the changes the server took.
+    /// Like [`Self::nudge_dav`]; once that replay ended, the mail account `sending` sends its
+    /// outbox, where the replay put the invitation mail of the changes the server took (also if
+    /// it failed on another one).
     /// Without waiting; a paused or stopped actor is skipped (its next run sends the mail).
     pub(crate) async fn nudge_dav_then_outbox(&self, account: &AccountId, sending: &AccountId) {
         self.reminders.calendars_changed();
@@ -258,13 +259,8 @@ impl<C: Connector> Engine<C> {
         tokio::spawn(async move {
             if let Some(dav) = dav {
                 let (reply, response) = oneshot::channel();
-                let sent = dav
-                    .send(DavCommand::Replay { reply: Some(reply) })
-                    .await
-                    .is_ok();
-                if !sent || !matches!(response.await, Ok(Ok(_))) {
-                    return;
-                }
+                let _ = dav.send(DavCommand::Replay { reply: Some(reply) }).await;
+                let _ = response.await;
             }
             if let Some(mail) = mail {
                 let _ = mail.try_send(crate::actor::Command::Replay);

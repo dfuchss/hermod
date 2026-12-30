@@ -64,6 +64,21 @@ pub(crate) async fn add_account(
     Ok(added)
 }
 
+/// Tries the logins of a mail account as edited; nothing is saved. Returns what failed, if
+/// anything did.
+#[tauri::command]
+pub(crate) async fn check_account_edit(
+    state: State<'_, AppState>,
+    account: NewAccount,
+) -> CommandResult<Option<LoginFailure>> {
+    Box::pin(mail::check_account_edit(
+        &state.engine,
+        &state.passwords,
+        &account,
+    ))
+    .await
+}
+
 /// Changes the settings of a mail account (its id stays); it reconnects with them.
 #[tauri::command]
 pub(crate) async fn update_account(

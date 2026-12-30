@@ -123,7 +123,8 @@ pub(crate) struct Payload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) problem: Option<Problem>,
     /// A save of a contact: the server's text the user's change started from, so that "keep
-    /// mine" can keep the server's changes to fields the user did not edit.
+    /// mine" can keep the server's changes to fields the user did not edit. The deletion of a
+    /// moved contact keeps it for a move back (see `dav_move.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) base: Option<String>,
     /// A deletion of a moved item: it waits until the copy is on the server, that is until
@@ -970,7 +971,8 @@ pub(crate) fn conflicts(store: &Store, account: &AccountId) -> Result<Vec<DavCon
                 },
                 title: payload.title,
                 deletion: matches!(change, Change::Delete(_)),
-                keeps_their_changes: matches!(item, Item::Contact(_)) && payload.base.is_some(),
+                keeps_their_changes: matches!(change, Change::Save(Item::Contact(_)))
+                    && payload.base.is_some(),
                 moved_to_local: payload.moved_to_local,
                 problem,
             })
@@ -1428,6 +1430,9 @@ fn follow_deletion(
         {
             saved.id.clone_into(&mut deleted.id);
             saved.version.clone_into(&mut deleted.version);
+            if let Some(base) = &mut payload.base {
+                saved.data.clone_into(base);
+            }
             store.replace_operation(queued.id, &queued.kind, &json(&payload)?)?;
         }
         return Ok(());

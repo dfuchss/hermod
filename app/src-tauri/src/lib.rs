@@ -88,6 +88,7 @@ pub fn run() {
             commands::list_accounts,
             commands::add_account,
             commands::check_account_login,
+            commands::check_account_edit,
             commands::update_account,
             commands::general_settings,
             commands::set_general_settings,

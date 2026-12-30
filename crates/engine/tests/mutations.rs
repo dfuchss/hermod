@@ -461,6 +461,67 @@ async fn flag_set_on_new_mail_while_its_sync_runs_reaches_the_server() {
     setup.engine.shutdown().await;
 }
 
+/// Mail that arrives between the sync's EXAMINE and its FETCH is above the modseq the sync
+/// records for the mailbox: a flag set on it afterwards is no conflict.
+#[tokio::test]
+async fn flag_set_on_mail_that_arrived_while_its_sync_opened_the_mailbox_reaches_the_server() {
+    let setup = Setup::new(CONDSTORE, &["old"], &[]).await;
+    setup.server.deliver("INBOX", &mail("new"));
+    setup
+        .server
+        .deliver_before_next_flag_fetch("INBOX", &mail("late"));
+    setup.sync().await;
+    let message = setup.inbox_message("late").await;
+
+    setup
+        .engine
+        .set_flag(message, "\\Flagged", true)
+        .await
+        .unwrap();
+    setup.replayed().await;
+
+    assert_eq!(
+        setup.server.flags("INBOX", Uid(3)),
+        Some(strings(&["\\Flagged"]))
+    );
+    assert_eq!(setup.local_flags(message).await, ["\\Flagged"]);
+    setup.engine.shutdown().await;
+}
+
+/// A message moved into a folder that was never synced is stored there under the UID the
+/// server gave it: if the folder is renumbered before its first sync, that UID names another
+/// message, which must not get the flag nor pass for the moved one.
+#[tokio::test]
+async fn a_move_into_a_never_synced_folder_notices_that_it_was_renumbered() {
+    for capabilities in [CONDSTORE_MOVE_UIDPLUS, PLAIN_UIDPLUS] {
+        let setup = Setup::new(capabilities, &["one"], &[]).await;
+        let message = setup.inbox_message("one").await;
+        let folder = setup
+            .engine
+            .create_mailbox(&account_id(), None, "Later")
+            .await
+            .unwrap();
+        setup.engine.move_message(message, folder).await.unwrap();
+        setup.replayed().await;
+        assert_eq!(setup.server.uids("Later"), [Uid(1)], "{capabilities:?}");
+        assert_eq!(setup.message("Later", "one").await, Some(message));
+
+        setup.server.deliver("Later", &mail("two"));
+        setup.server.expunge("Later", Uid(1));
+        setup.server.renumber("Later", 4242);
+        setup
+            .engine
+            .set_flag(message, "\\Flagged", true)
+            .await
+            .unwrap();
+        setup.replayed().await;
+        assert_eq!(setup.server.flags("Later", Uid(1)), Some(Vec::new()));
+        setup.sync().await;
+        assert_eq!(listed(&setup, "Later").await, ["two"], "{capabilities:?}");
+        setup.engine.shutdown().await;
+    }
+}
+
 /// The running sync showed what another client did to an older message; a flag the user sets
 /// then is no conflict with it.
 #[tokio::test]

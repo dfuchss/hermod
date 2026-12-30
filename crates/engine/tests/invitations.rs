@@ -1297,12 +1297,51 @@ async fn a_cancellation_of_my_own_event_is_never_applied() {
 }
 
 #[tokio::test]
+async fn a_change_the_server_fails_on_does_not_hold_back_the_mail_of_another() {
+    let setup = Setup::new().await;
+    let (failing, _) = setup.invited().await;
+    let href = format!("{}{}", setup.calendar, setup.name_of(failing).await);
+    setup
+        .dav
+        .fail_changes(&href, http::StatusCode::INTERNAL_SERVER_ERROR);
+    let mut moved = setup.draft_of(failing).await;
+    moved.start = moved.start.replace("T10:00", "T12:00");
+    moved.end = moved.end.replace("T11:00", "T13:00");
+    setup
+        .engine
+        .update_event(failing, None, &moved)
+        .await
+        .expect("move");
+    let before = setup.mail.sent_mail().len();
+    let draft = setup
+        .new_draft("Review", vec![invitee("Bob", "bob@example.invalid")])
+        .await;
+    setup.engine.create_event(&draft).await.expect("create");
+    // No mail sync: saving the event sends its invitation.
+    for _ in 0..200 {
+        if setup.mail.sent_mail().len() > before {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let sent = setup.mail.sent_mail().split_off(before);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(
+        sent[0].raw.contains("Subject: Invitation: Review"),
+        "{}",
+        sent[0].raw
+    );
+}
+
+#[tokio::test]
 async fn a_change_whose_answer_was_lost_counts_as_done_and_its_mail_goes() {
     let setup = Setup::new().await;
     let (event, _) = setup.invited().await;
     let mut moved = setup.draft_of(event).await;
     moved.start = moved.start.replace("T10:00", "T12:00");
     moved.end = moved.end.replace("T11:00", "T13:00");
+    // Offline, so that the change cannot land before the server's copy changes.
+    setup.dav.set_unavailable(true);
     setup
         .engine
         .update_event(event, None, &moved)
@@ -1316,6 +1355,7 @@ async fn a_change_whose_answer_was_lost_counts_as_done_and_its_mail_goes() {
         .replace("ATTENDEE;", "ATTENDEE;SCHEDULE-STATUS=1.2;");
     let name = setup.name_of(event).await;
     setup.dav.put(&setup.calendar, &name, &kept);
+    setup.dav.set_unavailable(false);
     let mail = setup.land_and_send().await;
     assert_eq!(
         setup.engine.dav_conflicts().await.expect("conflicts"),
@@ -1332,6 +1372,8 @@ async fn keeping_my_change_over_a_newer_server_copy_raises_the_sequence_past_it(
     let mut moved = setup.draft_of(event).await;
     moved.start = moved.start.replace("T10:00", "T12:00");
     moved.end = moved.end.replace("T11:00", "T13:00");
+    // Offline, so that the change cannot land before the server's copy changes.
+    setup.dav.set_unavailable(true);
     setup
         .engine
         .update_event(event, None, &moved)
@@ -1345,6 +1387,7 @@ async fn keeping_my_change_over_a_newer_server_copy_raises_the_sequence_past_it(
         .replace("SUMMARY:Planning", "SUMMARY:Their title");
     let name = setup.name_of(event).await;
     setup.dav.put(&setup.calendar, &name, &theirs);
+    setup.dav.set_unavailable(false);
     assert_eq!(setup.land_and_send().await, Vec::new());
     let conflicts = setup.engine.dav_conflicts().await.expect("conflicts");
     assert_eq!(conflicts.len(), 1, "{conflicts:?}");
@@ -1490,6 +1533,8 @@ async fn keeping_my_change_on_a_scheduling_server_raises_the_sequence_too() {
     let mut moved = setup.draft_of(event).await;
     moved.start = moved.start.replace("T10:00", "T12:00");
     moved.end = moved.end.replace("T11:00", "T13:00");
+    // Offline, so that the change cannot land before the server's copy changes.
+    setup.dav.set_unavailable(true);
     setup
         .engine
         .update_event(event, None, &moved)
@@ -1502,6 +1547,7 @@ async fn keeping_my_change_on_a_scheduling_server_raises_the_sequence_too() {
         .replace("SUMMARY:Planning", "SUMMARY:Their title");
     let name = setup.name_of(event).await;
     setup.dav.put(&setup.calendar, &name, &theirs);
+    setup.dav.set_unavailable(false);
     assert_eq!(setup.land_and_send().await, Vec::new());
     let conflicts = setup.engine.dav_conflicts().await.expect("conflicts");
     assert_eq!(conflicts.len(), 1, "{conflicts:?}");

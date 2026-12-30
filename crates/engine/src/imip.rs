@@ -514,18 +514,28 @@ pub(crate) fn mark_cancelled(stored: &ICalendar) -> String {
     copy.to_string()
 }
 
-/// The organizer's stored event with the attendee's answer from a reply: in the events of the
-/// occurrence the reply is about (`occurrence`), else in the master event. None if the
-/// attendee is not listed there.
+/// The organizer's stored event with the attendee's answer from `reply`: in the event of the
+/// occurrence the reply is about (its RECURRENCE-ID may be written in another zone than the
+/// stored one), else in the master event. None if the attendee is not listed there.
 pub(crate) fn apply_answer(
     stored: &ICalendar,
+    reply: &ICalendar,
     who: &str,
     answer: Participation,
-    occurrence: Option<&ICalendarValue>,
 ) -> Option<String> {
     let mut copy = stored.clone();
+    let occurrence =
+        master(reply).filter(|event| event.has_property(&ICalendarProperty::RecurrenceId));
     let found = match occurrence {
-        Some(occurrence) => set_partstat(&mut copy, who, &partstat_of(answer), Some(occurrence)),
+        Some(occurrence) => {
+            let wanted = ical::recurrence_time(reply, occurrence)?;
+            let stored_id = events(stored)
+                .find(|event| {
+                    ical::recurrence_time(stored, event).is_some_and(|time| time.is_same(&wanted))
+                })
+                .and_then(recurrence_id)?;
+            set_partstat(&mut copy, who, &partstat_of(answer), Some(stored_id))
+        }
         None => set_partstat_in_master(&mut copy, who, &partstat_of(answer)),
     };
     found.then(|| copy.to_string())
@@ -720,9 +730,9 @@ mod tests {
     fn a_reply_updates_the_attendee_in_the_organizers_copy() {
         let updated = apply_answer(
             &invitation(),
+            &invitation(),
             "bob@example.invalid",
             Participation::Declined,
-            None,
         )
         .expect("updated");
         let parsed = ICalendar::parse(&updated).expect("parses");
@@ -731,12 +741,48 @@ mod tests {
         assert_eq!(
             apply_answer(
                 &invitation(),
+                &invitation(),
                 "eve@example.invalid",
-                Participation::Accepted,
-                None
+                Participation::Accepted
             ),
             None
         );
+    }
+
+    /// 17 March 2027, 10:00 UTC is 11:00 in Berlin.
+    #[test]
+    fn a_reply_to_one_occurrence_finds_it_written_in_another_zone() {
+        let stored = |recurrence_id: &str| {
+            let series = INVITATION.replace(
+                "END:VEVENT\r\nEND:VCALENDAR",
+                &format!(
+                    "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:meeting-1\r\nSEQUENCE:2\r\n\
+                     DTSTAMP:20260101T000000Z\r\n{recurrence_id}\r\n\
+                     DTSTART:20270317T120000Z\r\nDTEND:20270317T130000Z\r\n\
+                     ORGANIZER:mailto:olga@example.invalid\r\n\
+                     ATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:bob@example.invalid\r\n\
+                     END:VEVENT\r\nEND:VCALENDAR"
+                ),
+            );
+            ICalendar::parse(&series).expect("series")
+        };
+        let answered = |stored: &ICalendar, recurrence_id: &str| {
+            let reply = INVITATION.replace("UID:", &format!("{recurrence_id}\r\nUID:"));
+            let reply = ICalendar::parse(&reply).expect("reply");
+            let declined = Participation::Declined;
+            apply_answer(stored, &reply, "bob@example.invalid", declined)
+        };
+        let utc = "RECURRENCE-ID:20270317T100000Z";
+        let berlin = "RECURRENCE-ID;TZID=Europe/Berlin:20270317T110000";
+        for (kept, replied) in [(utc, utc), (utc, berlin), (berlin, utc), (berlin, berlin)] {
+            let updated = answered(&stored(kept), replied).expect("the occurrence is found");
+            assert_eq!(updated.matches("PARTSTAT=DECLINED").count(), 1, "{updated}");
+            // The series keeps its answer.
+            assert_eq!(updated.matches("PARTSTAT=ACCEPTED").count(), 1, "{updated}");
+        }
+        // The same clock time in another zone is another instance.
+        let elsewhere = "RECURRENCE-ID;TZID=America/New_York:20270317T110000";
+        assert_eq!(answered(&stored(berlin), elsewhere), None);
     }
 
     fn mail(part_method: &str, calendar: &str) -> Vec<u8> {

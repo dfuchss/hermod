@@ -33,7 +33,7 @@ The account is named after your address by default; you can change the name in t
 
 If the autoconfig file also names a CardDAV or CalDAV server, the DAV form opens prefilled after the mail account is saved.
 
-Accounts are edited and removed in Settings → Accounts. Changing a server outside the sender domain needs the same confirmation, and a new host or user name needs the password again. Removing an account deletes its local mail, its queued changes and its password in the keychain. A large account (tens of thousands of messages) takes a while: the dialog shows how many messages and mail files are deleted so far, and the rest of Hermod stays usable meanwhile. The account leaves `accounts.toml` first; if Hermod is stopped midway, the account is gone from the lists and only unlisted leftovers of its data remain (mail files nothing refers to are swept at the next start).
+Accounts are edited and removed in Settings → Accounts. Changing a server outside the sender domain needs the same confirmation, and a new host or user name needs the password again. A changed server, port, security, user name or password is tried first, as in step 4; **Save without checking** saves the account all the same. Removing an account deletes its local mail, its queued changes and its password in the keychain. A large account (tens of thousands of messages) takes a while: the dialog shows how many messages and mail files are deleted so far, and the rest of Hermod stays usable meanwhile. The account leaves `accounts.toml` first; if Hermod is stopped midway, the account is gone from the lists and only unlisted leftovers of its data remain (mail files nothing refers to are swept at the next start).
 
 ## IMAP and POP3
 
