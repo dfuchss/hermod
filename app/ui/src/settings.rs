@@ -540,8 +540,7 @@ crate::tauri::commands! {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AccountTask {
     Edit(NewAccount),
-    /// With whether it is an insecure local test connection.
-    EditDav(NewDavAccount, bool),
+    EditDav(DavAccountSummary),
     Remove(String),
 }
 
@@ -588,11 +587,11 @@ fn AccountsSection() -> impl IntoView {
     };
     let dav_rows = move || {
         dav.get().and_then(Result::ok).unwrap_or_default().into_iter().map(|account| {
-            let (form, remove_id) = (dav_form(&account), account.id.clone());
-            let insecure = account.insecure_local_test;
+            let (title, remove_id) = (account.id.clone(), account.id.clone());
+            let detail = format!("Contacts & calendars · {}", account.url);
             view! {
-                <AccountRow title=account.id.clone() detail=format!("Contacts & calendars · {}", account.url)>
-                    <button type="button" on:click=move |_| task.set(Some(AccountTask::EditDav(form.clone(), insecure)))>"Edit"</button>
+                <AccountRow title detail>
+                    <button type="button" on:click=move |_| task.set(Some(AccountTask::EditDav(account.clone())))>"Edit"</button>
                     <button type="button" class="danger-text" on:click=move |_| task.set(Some(AccountTask::Remove(remove_id.clone())))>"Remove"</button>
                 </AccountRow>
             }
@@ -730,7 +729,9 @@ fn AccountTaskDialog(
         <Modal open on_close=move || task.set(None)>
             {move || match task.get() {
                 Some(AccountTask::Edit(form)) => view! { <EditAccount form done /> }.into_any(),
-                Some(AccountTask::EditDav(form, insecure)) => view! { <EditDavAccount form insecure done /> }.into_any(),
+                Some(AccountTask::EditDav(account)) => view! {
+                    <EditDavAccount form=dav_form(&account) insecure=account.insecure_local_test server_schedules=account.server_schedules done />
+                }.into_any(),
                 Some(AccountTask::Remove(id)) => view! { <RemoveAccount id done /> }.into_any(),
                 None => ().into_any(),
             }}

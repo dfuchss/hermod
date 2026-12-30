@@ -1,7 +1,7 @@
 //! Exporting a mailbox to an mbox file (mboxrd) and a message to an `.eml` file.
 //!
-//! Messages go out as they are stored: encrypted mail stays encrypted (nothing is decrypted
-//! here). The file is written next to its destination as a new file readable by the user only
+//! Messages go out as they are stored, only without the field an import put on top
+//! ([`without_imported`]): encrypted mail stays encrypted (nothing is decrypted here). The file is written next to its destination as a new file readable by the user only
 //! (mode 0600: mail is private), synced, then renamed over the destination, so a cancelled or
 //! failed export leaves nothing behind and never a half-written file. The mailbox is read a
 //! page at a time and each message is written before the next is read.
@@ -16,7 +16,7 @@
 use crate::connector::Connector;
 use crate::engine::Engine;
 use crate::error::Error;
-use crate::import::TransferControl;
+use crate::import::{TransferControl, without_imported};
 use hermod_core::{MailboxId, MessageId};
 use hermod_protocol::{ExportReport, TransferProgress};
 use hermod_store::ExportedMessage;
@@ -92,8 +92,9 @@ impl<C: Connector> Engine<C> {
         })
     }
 
-    /// Writes the stored message to the `.eml` file `path`, byte for byte (mode 0600); one too
-    /// large to read into memory is streamed.
+    /// Writes the stored message to the `.eml` file `path` (mode 0600), byte for byte but for
+    /// the field an import put on top; one too large to read into memory (never an imported
+    /// one, their size is limited) is streamed.
     pub async fn save_message(&self, message: MessageId, path: PathBuf) -> Result<(), Error> {
         let raw = match self.raw_message(message).await {
             Ok(raw) => raw,
@@ -113,7 +114,7 @@ impl<C: Connector> Engine<C> {
             }
             Err(error) => return Err(error),
         };
-        write_private(path, raw).await
+        write_private(path, without_imported(&raw).to_vec()).await
     }
 
     /// The stored message as bytes for a source view, and whether they are only part of it:
@@ -170,7 +171,7 @@ impl<C: Connector> Engine<C> {
                 &sender,
                 message.internal_date,
                 &flags,
-                &raw,
+                without_imported(&raw),
             )
             .map_err(|error| {
                 Error::Transfer(format!("the export could not be written: {error}"))

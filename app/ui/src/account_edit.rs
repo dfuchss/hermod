@@ -111,6 +111,48 @@ async fn check_edit(
     Err(login_failure_text(&failure, "The changes were not saved."))
 }
 
+/// Saves the edited account (its logins tried first, unless `unchecked`), then its calendar for
+/// invitations.
+async fn save_edit(
+    account: &NewAccount,
+    unchecked: bool,
+    failed: RwSignal<Option<NewAccount>>,
+    save_calendar: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    if !unchecked {
+        check_edit(account, failed).await?;
+    }
+    update_account(account).await?;
+    save_calendar.await
+}
+
+/// Whether the form still holds the account whose login `failed`: after an edit, the login is
+/// tried again first.
+fn may_skip_check(
+    fields: Fields,
+    pop: PopChoices,
+    password: RwSignal<String>,
+    failed: RwSignal<Option<NewAccount>>,
+) -> Memo<bool> {
+    Memo::new(move |_| {
+        fields.track();
+        pop.track();
+        password.track();
+        failed.with(|failed| {
+            failed.is_some() && *failed == fields.account(pop, password.get_untracked()).ok()
+        })
+    })
+}
+
+/// Whether the accounts file lets the account `id` reach a local test server without TLS.
+fn is_insecure_local_test(ui: Ui, id: &str) -> bool {
+    ui.accounts.with_untracked(|accounts| {
+        accounts
+            .iter()
+            .any(|account| account.id == id && account.insecure_local_test)
+    })
+}
+
 #[component]
 pub(crate) fn EditAccount(
     form: NewAccount,
@@ -135,22 +177,10 @@ pub(crate) fn EditAccount(
         original
             .with_value(|old| password_goes_elsewhere(old, &fields.hosts(), &fields.usernames()))
     });
-    let insecure = ui.accounts.with_untracked(|accounts| {
-        accounts
-            .iter()
-            .any(|account| account.id == form.id && account.insecure_local_test)
-    });
+    let insecure = is_insecure_local_test(ui, &form.id);
     let blocked =
         Signal::derive(move || busy.get() || (!foreign.with(Vec::is_empty) && !trusted.get()));
-    // Only for what was checked: after an edit, the login is tried again first.
-    let may_skip_check = Memo::new(move |_| {
-        fields.track();
-        pop.track();
-        password.track();
-        failed.with(|failed| {
-            failed.is_some() && *failed == fields.account(pop, password.get_untracked()).ok()
-        })
-    });
+    let may_skip_check = may_skip_check(fields, pop, password, failed);
     let save = move |unchecked: bool| {
         error.set(None);
         failed.set(None);
@@ -164,14 +194,7 @@ pub(crate) fn EditAccount(
         let save_calendar = invitations.save(original.with_value(|old| old.id.clone()));
         busy.set(true);
         run_account_change(ui, error, done, "Account saved".to_owned(), async move {
-            let saved = async {
-                if !unchecked {
-                    check_edit(&account, failed).await?;
-                }
-                update_account(&account).await.map(drop)?;
-                save_calendar.await
-            }
-            .await;
+            let saved = save_edit(&account, unchecked, failed, save_calendar).await;
             let _ = busy.try_set(false);
             saved
         });
@@ -192,18 +215,32 @@ pub(crate) fn EditAccount(
             <SendingFields fields />
             <InvitationCalendarField account=form.id.clone() state=invitations />
             <FormError error />
-            <div class="dialog-actions">
-                <button type="button" on:click=move |_| done()>"Cancel"</button>
-                <Show when=move || may_skip_check.get()>
-                    <button type="button" disabled=move || blocked.get() on:click=move |_| save(true)>
-                        "Save without checking"
-                    </button>
-                </Show>
-                <button type="submit" class="primary" disabled=move || blocked.get()>
-                    {move || if busy.get() { "Saving…" } else { "Save" }}
-                </button>
-            </div>
+            <SaveActions busy blocked may_skip_check save_unchecked=move || save(true) done />
         </form>
+    }
+}
+
+/// Cancel and Save, and after a failed login Save without checking it.
+#[component]
+fn SaveActions(
+    busy: RwSignal<bool>,
+    blocked: Signal<bool>,
+    may_skip_check: Memo<bool>,
+    save_unchecked: impl Fn() + Copy + Send + Sync + 'static,
+    done: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    view! {
+        <div class="dialog-actions">
+            <button type="button" on:click=move |_| done()>"Cancel"</button>
+            <Show when=move || may_skip_check.get()>
+                <button type="button" disabled=move || blocked.get() on:click=move |_| save_unchecked()>
+                    "Save without checking"
+                </button>
+            </Show>
+            <button type="submit" class="primary" disabled=move || blocked.get()>
+                {move || if busy.get() { "Saving…" } else { "Save" }}
+            </button>
+        </div>
     }
 }
 
@@ -226,6 +263,8 @@ pub(crate) fn EditDavAccount(
     form: NewDavAccount,
     /// The accounts file lets it reach a local test server without TLS.
     insecure: bool,
+    /// Whether its server sends invitations itself; None: not known yet.
+    server_schedules: Option<bool>,
     done: impl Fn() + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let ui = expect_context::<Ui>();
@@ -243,6 +282,7 @@ pub(crate) fn EditDavAccount(
     let trusted = confirmation(foreign);
     let needed = password_needed(original, url, username);
     let blocked = Signal::derive(move || !foreign.with(Vec::is_empty) && !trusted.get());
+    let sends_nothing = sends_nothing(original, url, invitations_by, server_schedules);
     let save = move |discard_waiting: bool| {
         let account = NewDavAccount {
             url: url.get_untracked(),
@@ -275,7 +315,7 @@ pub(crate) fn EditDavAccount(
             <PasswordAgain needed />
             <label class="check"><input type="checkbox" bind:checked=contacts />"Sync address books"</label>
             <label class="check"><input type="checkbox" bind:checked=calendars />"Sync calendars"</label>
-            <InvitationsChoice invitations_by google=Signal::derive(move || is_google(&url.get())) />
+            <InvitationsChoice invitations_by google=Signal::derive(move || is_google(&url.get())) sends_nothing />
             <DiscardOffer
                 error
                 blocked
@@ -285,6 +325,23 @@ pub(crate) fn EditDavAccount(
             <FormFooter error done action="Save" disabled=blocked />
         </form>
     }
+}
+
+/// Whether the choice leaves invitations to a server known not to send them; of another server
+/// than the `original` one nothing is known.
+fn sends_nothing(
+    original: StoredValue<NewDavAccount>,
+    url: RwSignal<String>,
+    invitations_by: RwSignal<InvitationsBy>,
+    server_schedules: Option<bool>,
+) -> Signal<bool> {
+    Signal::derive(move || {
+        let same_server = original.with_value(|old| url_host(&old.url) == url_host(&url.get()));
+        nobody_sends(
+            invitations_by.get(),
+            server_schedules.filter(|_| same_server),
+        )
+    })
 }
 
 /// Whether the password must be typed again: the form goes to another server or user than
@@ -315,6 +372,8 @@ const INVITATIONS_BY: [(InvitationsBy, &str, &str); 3] = [
 fn InvitationsChoice(
     invitations_by: RwSignal<InvitationsBy>,
     google: Signal<bool>,
+    /// The choice leaves invitations to a server that sends none.
+    sends_nothing: Signal<bool>,
 ) -> impl IntoView {
     let shown = move || match invitations_by.get() {
         InvitationsBy::Hermod if google.get() => InvitationsBy::Automatic,
@@ -338,6 +397,12 @@ fn InvitationsChoice(
                 }).collect_view()}
             </select>
         </label>
+        <Show when=move || sends_nothing.get()>
+            <div class="found-banner blocked" role="alert">
+                <Icon icon=icondata::LuTriangleAlert />
+                <p>"This server does not send invitations or replies, so nobody would get any. Choose Automatic to have Hermod mail them."</p>
+            </div>
+        </Show>
         <Show when=move || google.get()>
             <p class="hint">"Google always sends the invitations and replies of its calendars itself, as the calendar's owner, and ignores a request to leave them to Hermod; so Hermod does not send them by mail here."</p>
         </Show>
@@ -351,6 +416,11 @@ fn is_google(url: &str) -> bool {
     ["google.com", "googleusercontent.com"]
         .iter()
         .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+}
+
+/// Whether `choice` leaves invitations and replies to a server known not to send them.
+fn nobody_sends(choice: InvitationsBy, server_schedules: Option<bool>) -> bool {
+    choice == InvitationsBy::Server && server_schedules == Some(false)
 }
 
 /// What is saved of `choice` for the server at `url`: never Hermod for Google.
@@ -438,6 +508,14 @@ mod tests {
             offered("https://cloud.example.org", InvitationsBy::Hermod),
             InvitationsBy::Hermod
         );
+    }
+
+    #[test]
+    fn a_server_known_not_to_send_invitations_is_warned_about() {
+        assert!(nobody_sends(InvitationsBy::Server, Some(false)));
+        assert!(!nobody_sends(InvitationsBy::Server, Some(true)));
+        assert!(!nobody_sends(InvitationsBy::Server, None));
+        assert!(!nobody_sends(InvitationsBy::Automatic, Some(false)));
     }
 
     #[test]

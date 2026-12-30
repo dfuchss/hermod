@@ -1184,6 +1184,34 @@ fn the_updater_state_in_the_platform_data_folder_stays() {
     assert!(!default.join("index.sqlite").exists());
 }
 
+/// Linux: the web view keeps its data in the platform's data folder. Removing the old copy
+/// there leaves it alone and does not name it; elsewhere a folder of that name is the user's.
+#[test]
+fn the_web_views_data_in_the_platform_data_folder_stays_silently() {
+    for in_platform_folder in [true, false] {
+        let setup = Setup::new();
+        let default = if in_platform_folder {
+            setup.data()
+        } else {
+            setup.path("default")
+        };
+        fs::create_dir_all(setup.data().join("CacheStorage")).unwrap();
+        fs::write(setup.data().join("CacheStorage/salt"), "salt").unwrap();
+        let to = setup.path("moved");
+        move_data_dir(&setup.request(&to, &default), false, &mut no_progress()).unwrap();
+        let removed = remove_previous(&setup.config(), &to, &default).unwrap();
+        assert!(removed.data_removed);
+        assert_eq!(
+            removed.kept_for.as_deref(),
+            (!in_platform_folder).then_some("CacheStorage")
+        );
+        assert_eq!(
+            fs::read_to_string(setup.data().join("CacheStorage/salt")).unwrap(),
+            "salt"
+        );
+    }
+}
+
 /// In the accounts file's folder the settings stay silently; another file is named.
 #[test]
 fn the_shared_folder_is_kept_and_another_file_there_named() {

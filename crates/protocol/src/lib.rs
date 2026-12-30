@@ -127,14 +127,17 @@ pub mod event {
     pub const DISCOVERY: &str = "discovery";
 }
 
-/// Name and version of the running app, shown by the UI, and the system's regional format the
-/// UI shows dates and times in.
+/// Name and version of the running app, shown by the UI, the system's regional format the UI
+/// shows dates and times in, and the system's time zone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppInfo {
     pub name: String,
     pub version: String,
     #[serde(default)]
     pub regional: RegionalFormat,
+    /// The IANA name of the system's time zone; None leaves it to the web view.
+    #[serde(default)]
+    pub time_zone: Option<String>,
 }
 
 /// The operating system's regional format for dates and times. A web view's own default locale
@@ -178,11 +181,12 @@ mod tests {
                 locale: Some("en-DE".to_owned()),
                 hour_cycle: Some(HourCycle::H23),
             },
+            time_zone: Some("Europe/Berlin".to_owned()),
         };
         let json = serde_json::to_string(&info).unwrap();
         assert_eq!(
             json,
-            r#"{"name":"Hermod","version":"0.1.0","regional":{"locale":"en-DE","hour_cycle":"h23"}}"#
+            r#"{"name":"Hermod","version":"0.1.0","regional":{"locale":"en-DE","hour_cycle":"h23"},"time_zone":"Europe/Berlin"}"#
         );
         assert_eq!(serde_json::from_str::<AppInfo>(&json).unwrap(), info);
     }

@@ -6,9 +6,35 @@ use crate::dates::{self, Style};
 use hermod_protocol::{EventDraft, Frequency, Repeat, RepeatEnd};
 use jiff::civil::{Date, DateTime, Time};
 use leptos::prelude::*;
+use std::cell::RefCell;
+
+thread_local! {
+    /// The web view's name of the time zone when the window opened, and the system's own.
+    static SYSTEM_ZONE: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+}
+
+/// Takes the name the system has for its time zone (from the backend, as the window opens).
+pub(crate) fn set_system_zone(system: Option<String>) {
+    SYSTEM_ZONE.set(web_view_zone().zip(system));
+}
 
 /// The time zone of this computer (an IANA name), for new events.
 pub(crate) fn system_zone() -> Option<String> {
+    let at_start = SYSTEM_ZONE.with_borrow(Clone::clone);
+    web_view_zone().map(|zone| named_by_system(zone, at_start))
+}
+
+/// The system's name for the web view's `zone`, which may be another one with the same rules;
+/// `at_start` has both names when the window opened. Another zone since then keeps its name.
+fn named_by_system(zone: String, at_start: Option<(String, String)>) -> String {
+    match at_start {
+        Some((web_view, system)) if web_view == zone => system,
+        _ => zone,
+    }
+}
+
+/// The time zone as the web view names it.
+fn web_view_zone() -> Option<String> {
     let format = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::new(), &js_sys::Object::new());
     js_sys::Reflect::get(&format.resolved_options(), &"timeZone".into())
         .ok()?
@@ -537,6 +563,19 @@ mod tests {
         assert!(check_span(true, "2026-03-02", "2026-03-02").is_ok());
         assert!(check_span(true, "2026-03-03", "2026-03-02").is_err());
         assert!(check_span(false, "2026-03-02T", "2026-03-02T19:00").is_err());
+    }
+
+    #[test]
+    fn a_new_event_gets_the_systems_name_of_its_time_zone() {
+        let at_start = Some(("Arctic/Longyearbyen".to_owned(), "Europe/Berlin".to_owned()));
+        let named = |zone: &str, at_start| named_by_system(zone.to_owned(), at_start);
+        assert_eq!(
+            named("Arctic/Longyearbyen", at_start.clone()),
+            "Europe/Berlin"
+        );
+        // The computer went elsewhere since the window opened.
+        assert_eq!(named("Asia/Tokyo", at_start), "Asia/Tokyo");
+        assert_eq!(named("Europe/Berlin", None), "Europe/Berlin");
     }
 
     #[test]

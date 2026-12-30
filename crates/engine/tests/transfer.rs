@@ -442,6 +442,53 @@ async fn an_exported_folder_reads_back_as_stored() {
     setup.engine.shutdown().await;
 }
 
+/// The field an import puts on top is Hermod's own: no exported file has it, and the export
+/// still counts as the same mail.
+#[tokio::test]
+async fn exported_mail_goes_without_the_import_field() {
+    let setup = Setup::new(vec![pop_account()]).await;
+    let pop = AccountId::new("home").unwrap();
+    let inbox = setup.mailbox(&pop, "INBOX").await;
+    let file = setup.file("in.eml", &mail("here"));
+    let imported = setup
+        .engine
+        .import_files(inbox, vec![file], quiet())
+        .await
+        .unwrap();
+    assert_eq!(imported.imported, 1);
+    let original = mail("here").replace('\n', "\r\n");
+
+    let listed = setup
+        .engine
+        .messages_named(&pop, "INBOX", 0, 1)
+        .await
+        .unwrap();
+    let saved = setup.directory.path().join("saved.eml");
+    setup
+        .engine
+        .save_message(MessageId(listed[0].id), saved.clone())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&saved).unwrap(), original.as_bytes());
+
+    let exported = setup.directory.path().join("out.mbox");
+    setup
+        .engine
+        .export_mailbox(inbox, exported.clone(), quiet())
+        .await
+        .unwrap();
+    let text = std::fs::read_to_string(&exported).unwrap();
+    assert!(!text.contains("import.hermod.invalid"), "{text}");
+
+    let again = setup
+        .engine
+        .import_files(inbox, vec![saved, exported], quiet())
+        .await
+        .unwrap();
+    assert_eq!((again.imported, again.duplicates), (0, 2));
+    setup.engine.shutdown().await;
+}
+
 /// A message too large to download is stored by its header only: an export names it and leaves
 /// it out instead of writing the stand-in as the message.
 #[tokio::test]

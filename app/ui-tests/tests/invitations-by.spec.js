@@ -34,6 +34,7 @@ test('invitations: the account chooses who sends answers, and the card says who'
   expect(text.slice(text.indexOf('[[dav]]'))).toContain('invitations_by = "server"');
   await settings.locator('.account-row').filter({ hasText: 'Cloud' }).getByRole('button', { name: 'Edit' }).click();
   await expect(choice).toHaveValue('server');
+  await expect(form.getByText('This server does not send invitations or replies')).toBeVisible();
   await form.getByRole('button', { name: 'Cancel' }).click();
   await settings.getByRole('button', { name: 'Close settings' }).click();
 

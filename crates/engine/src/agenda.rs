@@ -7,7 +7,7 @@ use crate::connector::Connector;
 use crate::dav_queue::{self, Deletion, Item};
 use crate::engine::Engine;
 use crate::error::Error;
-use crate::events::Organizing;
+use crate::events::{self, Organizing};
 use crate::{ical, imip};
 use calcard::icalendar::{ICalendar, ICalendarProperty};
 use hermod_core::calendar::{CalendarId, EventId};
@@ -119,9 +119,16 @@ impl<C: Connector> Engine<C> {
     /// are replayed (if the server still has the stored version; else the user chooses).
     /// The attendees of the user's own event get a cancellation once the server deleted it.
     pub async fn delete_event(&self, event: EventId) -> Result<(), Error> {
+        self.remove_event(event, false).await
+    }
+
+    /// [`Self::delete_event`] of an invitation its organizer `cancelled`: a scheduling server
+    /// is kept from declining it (see [`events::unanswering_copy`]).
+    pub(crate) async fn remove_event(&self, event: EventId, cancelled: bool) -> Result<(), Error> {
         let organizing = self.organizing_event(event).await?;
         let sending = organizing.as_ref().and_then(Organizing::sending_account);
         let overrides = self.calendar_overrides();
+        let choices = self.invitation_choices();
         let account = self
             .store
             .try_run(move |store| {
@@ -130,6 +137,10 @@ impl<C: Connector> Engine<C> {
                 let title = summary_of(&stored.ical);
                 let (mail, marked) = match &organizing {
                     Some(organizing) => organizing.cancellations(store, &stored)?,
+                    None if cancelled => (
+                        Vec::new(),
+                        events::unanswering_copy(store, &stored, &choices)?,
+                    ),
                     None => (Vec::new(), None),
                 };
                 let deletion = Deletion {

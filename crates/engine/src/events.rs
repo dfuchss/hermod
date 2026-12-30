@@ -968,13 +968,40 @@ fn marked_copy(
     if organizer::client_scheduled(base) {
         return Ok(None);
     }
-    let account = store.calendar(calendar)?.account;
-    let might_schedule = store.scheduling(&account)?.is_none_or(|found| found.server);
-    Ok(might_schedule.then(|| {
+    Ok(might_schedule(store, calendar)?.then(|| {
         let mut marked = base.clone();
         organizer::client_schedules(&mut marked);
         marked.to_string()
     }))
+}
+
+/// The copy to put over `stored`, an invitation its organizer cancelled, before deleting it:
+/// marked SCHEDULE-AGENT=CLIENT on the ORGANIZER, as a scheduling server declines for the user
+/// when their copy goes (RFC 6638, 3.2.2.2). None if it is marked already, the server is known
+/// not to schedule, or it is Google, which ignores the mark.
+pub(crate) fn unanswering_copy(
+    store: &Store,
+    stored: &StoredEvent,
+    choices: &[(AccountId, InvitationsBy, bool)],
+) -> Result<Option<String>, Error> {
+    if scheduling_of(store, stored.calendar, choices)?.google
+        || !might_schedule(store, stored.calendar)?
+    {
+        return Ok(None);
+    }
+    let Ok(copy) = ICalendar::parse(&stored.ical) else {
+        return Ok(None);
+    };
+    let mut marked = copy.clone();
+    imip::keep_server_from_replying(&mut marked);
+    let marked = marked.to_string();
+    Ok((marked != copy.to_string()).then_some(marked))
+}
+
+/// Whether the server of `calendar` schedules or is not known yet not to.
+fn might_schedule(store: &Store, calendar: CalendarId) -> Result<bool, Error> {
+    let account = store.calendar(calendar)?.account;
+    Ok(store.scheduling(&account)?.is_none_or(|found| found.server))
 }
 
 /// Who sends the invitations and answers for each DAV account, as the user chose.

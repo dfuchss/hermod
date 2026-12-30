@@ -903,11 +903,11 @@ async fn an_exported_tree_reads_back_the_same() {
     let written = tree_files(&first);
     let directories: BTreeSet<String> = written.keys().cloned().collect();
     assert_eq!(directories, manifest.directories);
-    // Every distinct mail once, as imported (Hermod's import field on top).
+    // Every distinct mail once, as it was before the import (without Hermod's import field).
     let mails: HashSet<u64> = written
         .values()
         .flatten()
-        .map(|file| content_key(strip_imported(file)))
+        .map(|file| content_key(file))
         .collect();
     assert_eq!(mails, manifest.unique);
     assert_eq!(written.values().map(Vec::len).sum::<usize>(), mails.len());
@@ -961,11 +961,6 @@ async fn an_imap_folder_exports_into_a_pop3_account() {
     let report = setup.import("copy", &imap_out.join("Inbox")).await;
     assert_eq!(report.imported, 1);
     setup.engine.shutdown().await;
-}
-
-fn strip_imported(file: &[u8]) -> &[u8] {
-    let marker = b"Authentication-Results: import.hermod.invalid; none\r\n";
-    file.strip_prefix(marker).unwrap_or(file)
 }
 
 /// The dates of an account's messages by subject, sorted.

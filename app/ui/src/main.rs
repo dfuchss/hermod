@@ -398,7 +398,10 @@ fn main() {
             return;
         }
         match info {
-            Ok(info) => dates::set_regional(&info.regional),
+            Ok(info) => {
+                dates::set_regional(&info.regional);
+                event_fields::set_system_zone(info.time_zone);
+            }
             Err(error) => web_sys::console::error_1(
                 &format!("Hermod UI: no regional format, dates use the defaults: {error}").into(),
             ),

@@ -2693,6 +2693,7 @@ dependencies = [
  "hermod-imap",
  "hermod-mime",
  "hermod-protocol",
+ "iana-time-zone",
  "jiff 1.1.1",
  "keyring-core",
  "mail-builder 2.0.2",

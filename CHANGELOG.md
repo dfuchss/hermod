@@ -29,6 +29,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Keeping your version of a contact after a failed move to another address book no longer overwrites what others changed in fields you did not edit
 - A flag set on mail that arrived while its folder was being synced no longer disappears until the next sync
 - Changes to a message moved into a folder that was never synced can no longer reach another message if the server renumbers that folder
+- Removing a cancelled invitation no longer makes a calendar server such as Nextcloud send the organizer a decline
+- Exported and saved mail no longer has the `Authentication-Results: import.hermod.invalid` line Hermod adds at import
+- Choosing **Calendar server** for invitations warns when that server does not send any
+- Linux: new events get the time zone set on the computer, not another one with the same rules (such as Arctic/Longyearbyen for Europe/Berlin)
+- Attendees and recipients whose name only repeats their address are entered without a name
+- Linux: **Remove old copy** no longer names the web view's data, which stays in the default folder, as files of others
 - The intro keeps its height from step to step
 - Windows: scrollbars are slim and stay inside the rounded corners of dialogs, menus and text fields
 

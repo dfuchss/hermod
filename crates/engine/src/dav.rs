@@ -166,13 +166,14 @@ impl<C: Connector> Engine<C> {
         let mut summaries = Vec::with_capacity(accounts.len());
         for account in accounts {
             let config = account.clone();
-            let (books, calendars, mut collections) = self
+            let (books, calendars, mut collections, scheduling) = self
                 .store
                 .run(move |store| {
                     Ok((
                         store.address_books(&config.id)?,
                         store.calendars(&config.id)?,
                         dav_collections::collections(store, &config)?,
+                        store.scheduling(&config.id)?,
                     ))
                 })
                 .await?;
@@ -200,6 +201,7 @@ impl<C: Connector> Engine<C> {
                     .collect(),
                 insecure_local_test: account.insecure_plain_loopback,
                 invitations_by: account.invitations_by,
+                server_schedules: scheduling.map(|found| found.server),
                 collections,
             });
         }

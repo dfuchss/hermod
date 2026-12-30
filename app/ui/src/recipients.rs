@@ -639,6 +639,7 @@ fn person(entry: &str) -> Person {
     let entry = entry.trim();
     match entry.rfind('<') {
         Some(open) if entry.ends_with('>') => {
+            let email = entry[open + 1..entry.len() - 1].trim();
             let name = entry[..open].trim();
             let name = name
                 .strip_prefix('"')
@@ -648,8 +649,10 @@ fn person(entry: &str) -> Person {
                     |quoted| quoted.replace("\\\"", "\"").replace("\\\\", "\\"),
                 );
             Person {
-                name: (!name.trim().is_empty()).then(|| name.trim().to_owned()),
-                email: entry[open + 1..entry.len() - 1].trim().to_owned(),
+                name: Some(name.trim())
+                    .filter(|name| !name.is_empty() && !repeats_address(name, email))
+                    .map(str::to_owned),
+                email: email.to_owned(),
             }
         }
         _ => Person {
@@ -657,6 +660,11 @@ fn person(entry: &str) -> Person {
             email: entry.trim_matches('"').to_owned(),
         },
     }
+}
+
+/// Whether `name` is only the address `email` again, as many programs write it: no name.
+fn repeats_address(name: &str, email: &str) -> bool {
+    name.eq_ignore_ascii_case(email)
 }
 
 /// The text of an address field holding `people`, each a finished entry.
@@ -674,7 +682,7 @@ fn mailbox(suggestion: &RecipientSuggestion) -> String {
 }
 
 /// `Name <address>` for `name` and `email`, the name quoted when it holds characters with a
-/// meaning in addresses.
+/// meaning in addresses; the address alone for a name that only repeats it.
 fn mailbox_text(name: Option<&str>, email: &str) -> String {
     // Line breaks or other control characters (from a vCard or a header) become spaces.
     let name = name.map(|name| {
@@ -689,7 +697,7 @@ fn mailbox_text(name: Option<&str>, email: &str) -> String {
             .collect::<String>()
     });
     match name.as_deref().map(str::trim) {
-        Some(name) if !name.is_empty() => {
+        Some(name) if !name.is_empty() && !repeats_address(name, email) => {
             let special = name
                 .chars()
                 .any(|character| "()<>[]:;@\\,.\"".contains(character));
@@ -738,6 +746,27 @@ mod tests {
         let typed = format!("{text}cleo@example.org");
         assert_eq!(people(&typed).len(), 4);
         assert_eq!(people("").len(), 0);
+    }
+
+    #[test]
+    fn a_name_that_repeats_the_address_is_none() {
+        let recent = suggestion(Some("Ann@example.org"), "ann@example.org");
+        let picked = complete("an", &recent);
+        assert_eq!(picked, "ann@example.org, ");
+        let ann = Person {
+            name: None,
+            email: "ann@example.org".to_owned(),
+        };
+        assert_eq!(people(&picked), std::slice::from_ref(&ann));
+        // Pasted or typed.
+        assert_eq!(people("\"ann@example.org\" <ann@example.org>"), [ann]);
+        // Another address as the name is kept: it is not the same.
+        assert_eq!(
+            people("\"boss@example.org\" <ann@example.org>")[0]
+                .name
+                .as_deref(),
+            Some("boss@example.org")
+        );
     }
 
     #[test]

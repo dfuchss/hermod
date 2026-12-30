@@ -344,7 +344,7 @@ impl<C: Connector> Engine<C> {
         }
         self.require_verified(&found, allow_unverified).await?;
         match action {
-            CancelAction::Remove => self.delete_event(stored.event.id).await,
+            CancelAction::Remove => self.remove_event(stored.event.id, true).await,
             CancelAction::MarkCancelled => {
                 let cancelled = imip::mark_cancelled(&stored.object);
                 self.save_event(stored.calendar.id, Some(stored.event.id), cancelled)

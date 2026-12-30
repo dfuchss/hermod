@@ -398,7 +398,14 @@ fn copy_answering(
     if !set_partstat(&mut copy, me, &status_of(response), only) {
         return None;
     }
-    for event in copy
+    keep_server_from_replying(&mut copy);
+    Some(copy.to_string())
+}
+
+/// SCHEDULE-AGENT=CLIENT on the ORGANIZER of every event: a scheduling server sends no reply
+/// for this copy, also not when it is deleted (RFC 6638, 7.1).
+pub(crate) fn keep_server_from_replying(calendar: &mut ICalendar) {
+    for event in calendar
         .components
         .iter_mut()
         .filter(|component| component.component_type == ICalendarComponentType::VEvent)
@@ -417,7 +424,6 @@ fn copy_answering(
             );
         }
     }
-    Some(copy.to_string())
 }
 
 /// Properties a REPLY keeps of each event (RFC 5546, 3.2.3); ATTENDEE only the user's.

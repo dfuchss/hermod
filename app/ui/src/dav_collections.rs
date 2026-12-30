@@ -871,6 +871,7 @@ mod tests {
             calendars: Vec::new(),
             insecure_local_test: false,
             invitations_by: hermod_protocol::InvitationsBy::default(),
+            server_schedules: None,
             collections: vec![
                 collection(DavCollectionKind::Calendar, "work"),
                 collection(DavCollectionKind::AddressBook, "Rowing club"),
@@ -1019,6 +1020,7 @@ mod tests {
             calendars: Vec::new(),
             insecure_local_test: false,
             invitations_by: hermod_protocol::InvitationsBy::default(),
+            server_schedules: None,
             collections,
         };
         let accounts = [

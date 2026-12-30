@@ -175,7 +175,8 @@ pub(crate) struct Deleted {
     pub(crate) version: String,
     /// A copy put over the item before it is deleted: the user's own event marked
     /// SCHEDULE-AGENT=CLIENT, so that a scheduling server sends no cancellation of its own
-    /// besides Hermod's (servers decide that from the deleted copy, RFC 6638, 3.2.1.3).
+    /// besides Hermod's (servers decide that from the deleted copy, RFC 6638, 3.2.1.3); or an
+    /// invitation its organizer cancelled, so that the server does not decline it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) marked: Option<String>,
 }

@@ -58,17 +58,19 @@
 //!   listed; the import goes on.
 //!
 //! Export: the folder becomes a directory named after it, each folder inside it a directory
-//! inside that, and each message an `.eml` file of the bytes as stored (encrypted mail stays
-//! encrypted) whose modification time is the message's date. It is written into a hidden
-//! directory first and renamed into place at the end, so a cancelled or failed export leaves
-//! nothing behind. Messages stored by their header only are left out and named, as in an mbox
-//! export.
+//! inside that, and each message an `.eml` file of the bytes as stored, without Hermod's
+//! [`IMPORTED`] (encrypted mail stays encrypted), whose modification time is the message's
+//! date. It is written into a hidden directory first and renamed into place at the end, so a
+//! cancelled or failed export leaves nothing behind. Messages stored by their header only are
+//! left out and named, as in an mbox export.
 
 use crate::connector::Connector;
 use crate::engine::Engine;
 use crate::error::Error;
 use crate::folders::{LOCAL_DELIMITER, local_folder_name, subtree};
-use crate::import::{IMPORTED, LIMIT, Run, TransferControl, issue_at, looks_like_mail};
+use crate::import::{
+    IMPORTED, LIMIT, Run, TransferControl, issue_at, looks_like_mail, without_imported,
+};
 use crate::operations::MailboxRole;
 use crate::pop::LocalMessage;
 use hermod_core::{AccountId, Flags, MailboxId};
@@ -600,7 +602,7 @@ impl<C: Connector> Engine<C> {
                 number += 1;
                 let file = place.join(format!("{number:06}.eml"));
                 let date = message.internal_date;
-                blocking(move || write_eml(&file, &raw, date)).await?;
+                blocking(move || write_eml(&file, without_imported(&raw), date)).await?;
                 export.progress.messages += 1;
                 if export.told.elapsed() >= PROGRESS_INTERVAL {
                     export.control.report(export.progress);
@@ -970,8 +972,8 @@ fn prepare(path: &Path, modified: i64) -> Result<Prepared, String> {
     }
     let crlf = hermod_mime::to_crlf(&bytes);
     let crlf = without_envelope(&crlf);
-    // A message Hermod exported after importing it has the field already.
-    let content = crlf.strip_prefix(IMPORTED).unwrap_or(crlf);
+    // An older Hermod left the field in what it exported.
+    let content = without_imported(crlf);
     if !looks_like_mail(content) {
         return Err("not a mail message (no header fields)".to_owned());
     }
