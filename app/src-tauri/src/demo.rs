@@ -677,7 +677,9 @@ macro_rules! mail {
 /// Markdown Robin wrote in Hermod and sent to Mara.
 const HANDOVER_NOTES: &str = "## Studio handover\n\nHi Mara,\n\nhere is the **short version** \
     before I leave. The *lighting test* is done.\n\n- Keys are with reception\n- The plotter \
-    needs new paper\n- Backups run at `02:00`\n\n> Moving it two metres east works for me.\n\n\
+    needs new paper\n- Backups run at `02:00`\n\n\
+    | Room | Booked | Hours |\n|:--|:-:|--:|\n| Model workshop | Tuesday | 3.5 |\n\
+    | Meeting room 2 | Thursday | 2 |\n\n> Moving it two metres east works for me.\n\n\
     Everything else is on [the studio wiki](https://wiki.larkspur.example/studio).\n\nRobin\n";
 
 /// Robin's work address (the demo mail below spells it out: the `mail!` pattern wants a pair).

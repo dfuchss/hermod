@@ -26,6 +26,7 @@ mod reply;
 mod sanitize;
 mod security;
 mod smime;
+mod tables;
 
 use mail_parser::{Message, MessageParser, MessagePart};
 

@@ -361,3 +361,16 @@ test('offline indicator, queued changes and the toast stack', async ({ app }) =>
   }));
   await expect(header).toHaveAccessibleName(/Online/);
 });
+
+test('adding another account fills in the name the first one sends with', async ({ app }) => {
+  const page = app.main;
+  await waitForInbox(page);
+  await page.keyboard.press('Meta+,');
+  const settings = page.getByRole('region', { name: 'Settings' });
+  await settings.getByRole('navigation', { name: 'Settings sections' }).getByRole('button', { name: 'Accounts' }).click();
+  await settings.getByRole('button', { name: 'Add account' }).click();
+  const form = dialog(page);
+  await form.getByLabel('Email address').first().fill('robin@studio.example');
+  await form.getByRole('button', { name: 'Enter settings manually' }).click();
+  await expect(form.getByLabel('Your name')).toHaveValue('Robin Vale');
+});

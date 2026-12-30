@@ -425,7 +425,8 @@ fn envelope_recipients(draft: &Draft) -> Vec<String> {
 }
 
 /// The HTML part of `markdown`. Raw HTML in it is shown as text, never passed through: quoted
-/// or pasted text could otherwise turn into a live link or form in a mail from the user.
+/// or pasted text could otherwise turn into a live link or form in a mail from the user. Tables
+/// carry inline styles (see [`crate::tables`]).
 pub(crate) fn markdown_to_html(markdown: &str) -> String {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
     let markdown = separate_signature_delimiter(markdown);
@@ -436,7 +437,7 @@ pub(crate) fn markdown_to_html(markdown: &str) -> String {
         other => other,
     });
     let mut html = String::new();
-    pulldown_cmark::html::push_html(&mut html, events);
+    pulldown_cmark::html::push_html(&mut html, crate::tables::styled(events));
     html
 }
 

@@ -153,6 +153,9 @@ test('own Markdown shows formatted, its source a click away; a forged sender sta
   ]) {
     expect(html).toContain(element);
   }
+  // Its table has borders and its columns' alignment.
+  expect(html).toMatch(/<th style="border:1px solid[^"]*text-align:right[^"]*">Hours<\/th>/);
+  expect(html).toMatch(/<td style="border:1px solid[^"]*text-align:center">Tuesday<\/td>/);
   // Its link goes through Hermod's confirmation, as links in HTML mail do.
   expect(html).toMatch(/<a href="[^"]*hermod-link[^"]*wiki\.larkspur\.example[^"]*"[^>]*>the studio wiki<\/a>/);
   expect(html).not.toMatch(/<script/i);

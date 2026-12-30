@@ -6,6 +6,7 @@ use ammonia::{Builder, UrlRelative};
 
 use crate::inline_images::InlineImages;
 use crate::remote_images::RemoteReferences;
+use crate::tables;
 
 /// Cleans HTML for display in a sandboxed iframe.
 ///
@@ -23,14 +24,32 @@ pub(crate) fn sanitize_html(
     images: InlineImages,
     remote: Option<Arc<RemoteReferences>>,
 ) -> String {
-    Builder::default()
+    mail_cleaner(images, remote).clean(html).to_string()
+}
+
+/// [`sanitize_html`] for the HTML Hermod renders from the user's own Markdown: it also keeps
+/// the styles of [`crate::tables`], letter for letter, and still no others.
+pub(crate) fn sanitize_own_markdown(html: &str, remote: Arc<RemoteReferences>) -> String {
+    let header_styles = tables::header_styles();
+    let cell_styles = tables::cell_styles();
+    let mut cleaner = mail_cleaner(InlineImages::default(), Some(remote));
+    cleaner
+        .add_tag_attribute_values("div", "style", [tables::WRAPPER_STYLE])
+        .add_tag_attribute_values("table", "style", [tables::TABLE_STYLE])
+        .add_tag_attribute_values("th", "style", &header_styles)
+        .add_tag_attribute_values("td", "style", &cell_styles);
+    cleaner.clean(html).to_string()
+}
+
+fn mail_cleaner<'a>(images: InlineImages, remote: Option<Arc<RemoteReferences>>) -> Builder<'a> {
+    let mut cleaner = Builder::default();
+    cleaner
         .url_schemes(HashSet::from(["http", "https", "mailto", "cid"]))
         .url_relative(UrlRelative::Deny)
         .attribute_filter(move |element, attribute, value| {
             filter_attribute(&images, remote.as_deref(), element, attribute, value)
-        })
-        .clean(html)
-        .to_string()
+        });
+    cleaner
 }
 
 /// ammonia has checked the scheme of URL attributes against the list above by now.
@@ -136,6 +155,26 @@ mod tests {
             ] {
                 assert!(!cleaned.contains(marker), "{hostile}: {cleaned}");
             }
+        }
+    }
+
+    /// The table styles are for the user's own Markdown: mail gets none, and there no other.
+    #[test]
+    fn only_own_markdown_keeps_table_styles_and_no_others() {
+        let own = format!("<table style=\"{}\"></table>", tables::TABLE_STYLE);
+        assert!(!clean(&own).contains("style"));
+        let keep = |html: &str| sanitize_own_markdown(html, Arc::default());
+        assert!(keep(&own).contains(&own[..own.len() - "</table>".len()]));
+        for refused in [
+            "<table><tr><td style=\"position:fixed\">x</td></tr></table>",
+            "<table onclick=\"alert(1)\"><tr><td>x</td></tr></table>",
+            "<div style=\"overflow-x:auto;margin:1em 0;position:fixed\">x</div>",
+        ] {
+            let cleaned = keep(refused);
+            assert!(
+                !cleaned.contains("style") && !cleaned.contains("onclick"),
+                "{refused}: {cleaned}"
+            );
         }
     }
 

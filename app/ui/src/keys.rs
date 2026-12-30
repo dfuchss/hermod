@@ -119,9 +119,18 @@ pub(crate) fn focus(selector: &str) -> bool {
 
 /// Whether the app runs on macOS, where shortcuts take ⌘ (Ctrl everywhere else).
 pub(crate) fn is_mac() -> bool {
+    user_agent_names("Mac")
+}
+
+/// Whether the app runs on Windows, where the style sheet shapes the scrollbars.
+pub(crate) fn is_windows() -> bool {
+    user_agent_names("Windows")
+}
+
+fn user_agent_names(system: &str) -> bool {
     web_sys::window()
         .and_then(|window| window.navigator().user_agent().ok())
-        .is_some_and(|agent| agent.contains("Mac"))
+        .is_some_and(|agent| agent.contains(system))
 }
 
 /// How this platform writes a shortcut spelled like `Mod+P`, `Shift+R` or `Backspace`

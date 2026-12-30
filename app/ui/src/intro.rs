@@ -141,14 +141,23 @@ fn IntroBody() -> impl IntoView {
                     <span class="intro-dot" class:done={move || dot.index() < step().index()} class:current={move || dot == step()}></span>
                 }).collect_view()}
             </div>
-            {move || match step() {
-                Step::Account => view! { <AccountStep /> }.into_any(),
-                Step::MailApp => view! { <MailAppStep /> }.into_any(),
-                Step::Shortcuts => view! { <ShortcutsStep /> }.into_any(),
-            }}
+            <div class="intro-steps">
+                <StepPanel shown=Step::Account><AccountStep /></StepPanel>
+                <StepPanel shown=Step::MailApp><MailAppStep /></StepPanel>
+                <StepPanel shown=Step::Shortcuts><ShortcutsStep /></StepPanel>
+            </div>
             <IntroActions />
         </div>
     }
+}
+
+/// One step. All of them are laid out in the same place and only the current one shows, so the
+/// dialog is as tall as the tallest step from the start and keeps its height.
+#[component]
+fn StepPanel(shown: Step, children: Children) -> impl IntoView {
+    let intro = expect_context::<Intro>();
+    let hidden = move || intro.step.get().unwrap_or(Step::Account) != shown;
+    view! { <div class="intro-step" inert=hidden>{children()}</div> }
 }
 
 /// The browser honours `autofocus` only as the dialog opens; a later step's main button is
@@ -160,7 +169,11 @@ fn focus_primary_on_step_change(intro: Intro, body: NodeRef<html::Div>) {
             let button = body
                 .try_get_untracked()
                 .flatten()
-                .and_then(|body| body.query_selector("[autofocus]").ok().flatten())
+                .and_then(|body| {
+                    body.query_selector("[autofocus]:not([inert] *)")
+                        .ok()
+                        .flatten()
+                })
                 .and_then(|found| found.dyn_into::<web_sys::HtmlElement>().ok());
             if let Some(button) = button
                 && let Err(error) = button.focus()

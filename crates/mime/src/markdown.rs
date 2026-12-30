@@ -6,7 +6,8 @@
 //! so this module only finds the Markdown ([`markdown_source`]); whether it is the user's own
 //! is the engine's call. [`render_markdown`] then renders it with the converter compose uses
 //! for the HTML alternative (raw HTML shown as text) and cleans the result like an HTML part:
-//! the same sanitiser, remote images as placeholders, links left for routing.
+//! the same sanitiser (which also keeps the look of its tables), remote images as placeholders,
+//! links left for routing.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -80,7 +81,10 @@ fn written_by_hermod(message: &Message<'_>) -> bool {
 /// (see [`crate::fill_remote_images`]), and the addresses they index.
 pub fn render_markdown(markdown: &str) -> (String, Vec<String>) {
     let html = crate::compose::markdown_to_html(markdown);
-    let (cleaned, urls) = clean_html(&html, InlineImages::default(), true);
+    let html = crate::body::bounded(&html);
+    let references = Arc::new(RemoteReferences::default());
+    let cleaned = crate::sanitize::sanitize_own_markdown(&html, Arc::clone(&references));
+    let (cleaned, urls) = references.finish(&cleaned);
     (
         format!("<div style=\"{WRAPPER_STYLE}\">{cleaned}</div>"),
         urls,
