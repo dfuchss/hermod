@@ -159,7 +159,7 @@ jiff = { version = "1", default-features = false, features = ["std"] }
 toml = "1"
 dirs = "7"
 clap = { version = "4", features = ["derive", "env"] }
-rpassword = "7"
+rpassword = "8"
 keyring-core = "1"
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
 windows-native-keyring-store = "1"
