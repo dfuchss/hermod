@@ -2684,7 +2684,7 @@ checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "hermod"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "chrono",
  "glib",
@@ -2719,7 +2719,7 @@ dependencies = [
 
 [[package]]
 name = "hermod-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "clap",
  "hermod-engine",
@@ -2735,7 +2735,7 @@ dependencies = [
 
 [[package]]
 name = "hermod-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "rustls-platform-verifier",
  "serde",
@@ -2747,7 +2747,7 @@ dependencies = [
 
 [[package]]
 name = "hermod-dav"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.23.1",
  "hermod-core",
@@ -2767,7 +2767,7 @@ dependencies = [
 
 [[package]]
 name = "hermod-engine"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "apple-native-keyring-store",
  "base64 0.23.1",
@@ -2817,7 +2817,7 @@ dependencies = [
 
 [[package]]
 name = "hermod-gpg"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",
@@ -2836,7 +2836,7 @@ dependencies = [
 
 [[package]]
 name = "hermod-imap"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "async-channel 2.5.0",
  "async-imap",
@@ -2855,7 +2855,7 @@ dependencies = [
 
 [[package]]
 name = "hermod-mime"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "ammonia",
  "base64 0.23.1",
@@ -2874,7 +2874,7 @@ dependencies = [
 
 [[package]]
 name = "hermod-pop"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hermod-core",
  "proptest",
@@ -2887,7 +2887,7 @@ dependencies = [
 
 [[package]]
 name = "hermod-protocol"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2896,7 +2896,7 @@ dependencies = [
 
 [[package]]
 name = "hermod-smtp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "hermod-core",
  "lettre",
@@ -2909,7 +2909,7 @@ dependencies = [
 
 [[package]]
 name = "hermod-store"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "blake3",
  "fs4",
@@ -2924,7 +2924,7 @@ dependencies = [
 
 [[package]]
 name = "hermod-testkit"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.23.1",
  "hermod-core",
@@ -2947,7 +2947,7 @@ dependencies = [
 
 [[package]]
 name = "hermod-ui"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "bytesize",
  "gloo-timers",

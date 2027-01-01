@@ -7,6 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2027-01-01
+
+### Security
+
+- Updated ammonia to 4.2.9, which fixes a security problem ([RUSTSEC-2026-0756](https://rustsec.org/advisories/RUSTSEC-2026-0756.html))
+
 ## [0.3.0] - 2026-12-30
 
 ### Added
@@ -202,7 +208,8 @@ First release, a beta: Hermod is used every day by its author, but expect rough 
 - Release builds update themselves from GitHub Releases, checked against `SHA256SUMS`; the automatic check can be switched off
 - Light and dark theme; every option in the Settings screen
 
-[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/dfuchss/hermod/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/dfuchss/hermod/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/dfuchss/hermod/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/dfuchss/hermod/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/dfuchss/hermod/compare/v0.2.0...v0.2.1
