@@ -2120,7 +2120,7 @@ checksum = "7faf4684e58845f735514afb09ff7404ab7c26faf9f4d84dbc783a691256ee07"
 dependencies = [
  "io-lifetimes 2.0.4",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3533,7 +3533,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "174362052ac8354d7e0c8be593872c476f204f83e6c4987d9ba760a3d801de26"
 dependencies = [
  "io-lifetimes 3.0.2",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -4209,9 +4209,9 @@ dependencies = [
 
 [[package]]
 name = "mail-auth"
-version = "0.17.3"
+version = "0.17.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "621780a109cfadaed11689c9785ba13553e0e85a4d53a0b2e086d872a21d34c0"
+checksum = "3c439f98b1d0ac6426c8086c1c9b3829bf6277e9c46af37e659880ac310bfc20"
 dependencies = [
  "aws-lc-rs",
  "encodify",
@@ -4221,6 +4221,7 @@ dependencies = [
  "idna",
  "mail-parser 1.0.6",
  "memchr",
+ "once_cell",
  "rustls-pki-types",
  "serde",
  "serde_json",
@@ -5784,7 +5785,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -8535,7 +8536,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "18e241e21bf0690cf99541caedf959c02c24f36f0bafec8f142ed4e6505ba774"
 dependencies = [
  "bitflags",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
