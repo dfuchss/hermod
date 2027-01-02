@@ -1477,7 +1477,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2696,7 +2696,7 @@ dependencies = [
  "iana-time-zone",
  "jiff 1.1.1",
  "keyring-core",
- "mail-builder 2.0.2",
+ "mail-builder 2.1.0",
  "objc2-foundation",
  "percent-encoding",
  "serde",
@@ -2862,7 +2862,7 @@ dependencies = [
  "hermod-protocol",
  "html2text",
  "idna",
- "mail-builder 2.0.2",
+ "mail-builder 2.1.0",
  "mail-parser 1.0.6",
  "mime",
  "percent-encoding",
@@ -4236,9 +4236,9 @@ checksum = "ccbc27cb02a58a311a404769a22f5abf63fe3173b290d80be7c534f9c7023151"
 
 [[package]]
 name = "mail-builder"
-version = "2.0.2"
+version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "066112dbd8dc56cfff1dac9b11af2fafbd6ecc178c9856e86d34389c61bb39c5"
+checksum = "956dd27aa9e2b5b77e8805bef47f9c54e72cd2927bc75cdf6b504665238f3a37"
 dependencies = [
  "encodify",
  "web-time",
